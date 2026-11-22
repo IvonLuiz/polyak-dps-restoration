@@ -24,12 +24,7 @@ from functions.svd_replacement import Denoising
 from guided_diffusion.script_util import create_model
 
 
-def load_rgb_reference(path, image_size=256):
-    """Resize the clean RGB reference before adding noise; this is a pilot transform."""
-    return load_image(path, mode="RGB", image_size=image_size)
-
-
-def load_pretrained_model(checkpoint=CHECKPOINT, device="cuda"):
+def load_pretrained_model(checkpoint=CHECKPOINT, device="cuda", use_fp16=None):
     """Load the official unconditional ImageNet-256 model without training."""
     device = torch.device(device)
     if device.type == "cuda" and not torch.cuda.is_available():
@@ -37,7 +32,8 @@ def load_pretrained_model(checkpoint=CHECKPOINT, device="cuda"):
 
     if not Path(checkpoint).is_file():
         raise FileNotFoundError("Run: .venv/bin/python scripts/setup_ddrm.py --download-model")
-    use_fp16 = device.type == "cuda"
+    if use_fp16 is None:
+        use_fp16 = device.type == "cuda"
 
     model = create_model(
         image_size=256, num_channels=256, num_res_blocks=2,
@@ -101,9 +97,9 @@ def sample_identity(observed, sigma_model, model, *, steps=20, seed=123, eta=0.8
 
         initial_noise = torch.randn_like(observed)
         identity = Denoising(3, observed.shape[-1], device)
+
         # At each step, the network predicts diffusion noise. The sampler obtains a provisional clean-image estimate.
         # Then DDRM combines that prediction with our observed image and its known noise level to construct the next state.
-        # 
         samples, _ = efficient_generalized_steps(
             initial_noise, sequence, model, beta, identity,
             observed.reshape(observed.shape[0], -1), float(sigma_model),

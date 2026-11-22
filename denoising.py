@@ -9,12 +9,24 @@ from scipy.ndimage import uniform_filter
 from skimage.metrics import peak_signal_noise_ratio, structural_similarity
 
 
-def load_image(path: Path, mode: str = "L") -> np.ndarray:
-    """Convert before adding noise; L = grayscale, RGB = independent channels."""
+def load_image(path: Path, mode: str = "L", image_size: int | None = None) -> np.ndarray:
+    """Convert and optionally resize the clean reference before adding noise.
+
+    image_size is the square side in pixels; None preserves the native resolution.
+    """
     if mode not in ("L", "RGB"):
         raise ValueError("Use mode='L' ou mode='RGB'.")
+
     with Image.open(path) as image:
-        return np.asarray(image.convert(mode), dtype=np.float64) / 255.0
+        image = image.convert(mode)
+        if image_size is not None:
+            image = image.resize((image_size, image_size), Image.Resampling.BICUBIC)
+        return np.asarray(image, dtype=np.float64) / 255.0
+
+
+def load_rgb_reference(path, image_size=256):
+    """Resize the clean RGB reference before adding noise; this is a pilot transform."""
+    return load_image(path, mode="RGB", image_size=image_size)
 
 
 def _image(image):
