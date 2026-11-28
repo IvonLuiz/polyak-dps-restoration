@@ -14,6 +14,8 @@ import numpy as np
 import torch
 from tqdm.auto import tqdm
 
+from optimization_line_search import armijo_backtracking
+
 
 def diffusion_schedule(steps=1000):
     """Respaced DDPM coefficients, preserving the original 1000-step alpha bars."""
@@ -90,6 +92,49 @@ def measurement_gradient(state, clean_prediction, observed):
     return grad_xt, residual_norm.detach()
 
 
+def armijo_local_scale(state, observed, model, schedule, index, gradient,
+                       objective, *, initial_scale=1.0, contraction=0.5,
+                       sufficient_decrease=1e-4, max_trials=8,
+                       clip_denoised=True):
+    """Choose a local DPS scale using the same-timestep residual proxy.
+
+    The accepted candidate satisfies
+        d_t(x_t - a g_t) <= d_t(x_t) - c1 * a * ||g_t||^2.
+    This does not guarantee descent after the stochastic transition to t-1.
+    Each trial performs one additional network evaluation.
+
+    @param state Current diffusion state at the timestep being tested.
+    @param observed Measurement in model units.
+    @param model Frozen diffusion network used to predict noise.
+    @param schedule Dictionary of diffusion coefficients and timesteps.
+    @param index Index of the current step in the schedule.
+    @param gradient Gradient of the residual norm with respect to state.
+    @param objective Residual norm at the current state.
+    @param initial_scale First positive step size to try.
+    @param contraction Factor in (0, 1) used to shrink a rejected step.
+    @param sufficient_decrease Armijo coefficient in (0, 1).
+    @param max_trials Maximum number of additional network evaluations.
+    @param clip_denoised Whether to clip the intermediate clean prediction.
+    @return Tuple (scale, trials, residual_norm, accepted). A failed search returns scale zero and the last trial's residual.
+    """
+    time = schedule["timesteps"][index].reshape(1)
+    direction = -gradient.detach()
+
+    def evaluate(scale):
+        candidate = state.detach() + scale * direction  # x_tilde_t = x_t - a * g_t (same-timestep proxy)
+        with torch.no_grad():
+            output = model(candidate, time)
+            _, _, clean = ddpm_prediction(candidate, output, schedule, index, clip_denoised)
+
+            return float(torch.linalg.vector_norm(observed - clean))  # ||y - x_hat_0(x_t - a * g_t)||_2
+
+    return armijo_backtracking(
+        evaluate, objective, -float(direction.square().sum()),
+        initial_scale=initial_scale, contraction=contraction,
+        sufficient_decrease=sufficient_decrease, max_trials=max_trials,
+    )
+
+
 def _attention_forward(self, state):
     """Use modern checkpointing, which supports frozen weights and autograd.grad."""
     return checkpoint(self._forward, state, use_reentrant=False)
@@ -123,16 +168,88 @@ def frozen_model(model):
                 module.forward = previous
 
 
-def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
-                        scale=1.0, clip_denoised=True, progress=True):
-    """Sample from p(x_0 | y) for noisy identity measurement y = x_0 + n, n ~ N(0, sigma_y^2 * I).
+@torch.no_grad()
+def _fixed_update(state, mean, log_var, index, gradient, scale):
+    """Apply one DPS update with a supplied correction scale.
 
-    Implements Algorithm 1 (DPS - Gaussian) from Chung et al. (ICLR 2023):
-        1. Sample initial noise x_N ~ N(0, I)
-        2. For i = N - 1 down to 0:
-            - Estimate x_hat_0 via Tweedie's formula (Eq. 9)
-            - Sample unconditional proposal x'_{i-1} ~ N(mu_theta(x_i, i), Sigma_theta(x_i, i))
-            - Update: x_{i-1} = x'_{i-1} - zeta' * grad_{x_i} ||y - x_hat_0(x_i)||_2
+    @param state Current diffusion state, used to match the shape and dtype of the noise.
+    @param mean Unconditional DDPM proposal mean.
+    @param log_var Log variance of the DDPM proposal.
+    @param index Index in the respaced schedule. Index zero uses no proposal noise.
+    @param gradient Measurement residual gradient at state.
+    @param scale Multiplier on the measurement gradient.
+    @return Next diffusion state after subtracting the scaled gradient.
+    """
+    proposal = mean.detach()
+    if index > 0:
+        proposal = proposal + (0.5 * log_var).exp() * torch.randn_like(state)
+    return proposal - scale * gradient
+
+
+@torch.no_grad()
+def _armijo_update(state, mean, log_var, index, gradient, residual_norm,
+                   observed, model, schedule, *, initial_scale, contraction,
+                   sufficient_decrease, max_trials, clip_denoised):
+    """Select the scale at the current timestep, then apply the DPS update.
+
+    @param state Current diffusion state.
+    @param mean Unconditional DDPM proposal mean.
+    @param log_var Log variance of the DDPM proposal.
+    @param index Index in the respaced schedule.
+    @param gradient Measurement residual gradient at state.
+    @param residual_norm Measurement residual norm at state.
+    @param observed Measurement tensor in model units.
+    @param model Frozen diffusion network used to evaluate trial steps.
+    @param schedule Dictionary of diffusion coefficients and timesteps.
+    @param initial_scale First positive step size to try.
+    @param contraction Factor in (0, 1) used to shrink a rejected step.
+    @param sufficient_decrease Armijo coefficient in (0, 1).
+    @param max_trials Maximum number of additional network evaluations.
+    @param clip_denoised Whether to clip each trial's predicted clean image.
+    @return Tuple of the next diffusion state and a dictionary of search diagnostics.
+    """
+    scale, trials, candidate_residual, accepted = armijo_local_scale(
+        state, observed, model, schedule, index, gradient, residual_norm,
+        initial_scale=initial_scale, contraction=contraction,
+        sufficient_decrease=sufficient_decrease, max_trials=max_trials,
+        clip_denoised=clip_denoised,
+    )
+    next_state = _fixed_update(state, mean, log_var, index, gradient, scale)
+    return next_state, {
+        "scale": scale,
+        "armijo_trials": trials,
+        "candidate_residual_norm": candidate_residual,
+        "accepted": accepted,
+        "network_calls": 1 + trials,
+    }
+
+
+def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
+                        scale=1.0, use_armijo=False, initial_scale=1.0,
+                        contraction=0.5, sufficient_decrease=1e-4, max_trials=8,
+                        clip_denoised=True, progress=True):
+    """Restore a noisy identity measurement using DPS.
+
+    Both modes compute the gradient of the measurement residual through the
+    denoiser. Armijo tests its sufficient decrease condition at the current
+    timestep before applying the chosen scale to the next DDPM proposal.
+
+    @param observed Floating-point observation of shape (1, 3, H, H) in model units.
+    @param sigma_model Nonnegative noise standard deviation in model units.
+    @param model Pretrained network with RGB noise and variance outputs.
+    @param steps Number of reverse diffusion updates, from 2 to 1000.
+    @param seed Seed for the initial state and stochastic proposals.
+    @param scale Measurement gradient multiplier in fixed mode.
+    @param use_armijo Whether to use the local Armijo search for the multiplier.
+    @param initial_scale First step size to try in Armijo mode.
+    @param contraction Factor in (0, 1) used to shrink a rejected Armijo step.
+    @param sufficient_decrease Armijo coefficient in (0, 1).
+    @param max_trials Maximum number of extra network evaluations per Armijo update.
+    @param clip_denoised Whether to clip interim clean predictions to [-1, 1].
+    @param progress Whether to display a progress bar.
+    @return Tuple of the restored tensor in model units and a list of per-step
+        diagnostics. With zero noise, returns a copy of the observation and an
+        empty trace.
     """
     coefficients = diffusion_schedule(steps)
 
@@ -142,7 +259,7 @@ def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
         raise ValueError("Observation must be finite and floating point.")
     if not np.isfinite(sigma_model) or sigma_model < 0:
         raise ValueError("sigma_model must be nonnegative and finite.")
-    if not np.isfinite(scale) or scale < 0:
+    if not use_armijo and (not np.isfinite(scale) or scale < 0):
         raise ValueError("scale must be nonnegative and finite.")
     if torch.is_inference_mode_enabled():
         raise RuntimeError("DPS requires input gradients; do not use torch.inference_mode().")
@@ -156,7 +273,7 @@ def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
                 for key, value in coefficients.items()}
     devices = [device.index if device.index is not None else torch.cuda.current_device()] if device.type == "cuda" else []
     trace = []
-    
+
     with torch.random.fork_rng(devices=devices), frozen_model(model), torch.enable_grad():
         torch.random.default_generator.manual_seed(seed)
         if device.type == "cuda":
@@ -166,8 +283,8 @@ def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
         # Algorithm 1, line 1: x_N ~ N(0, I)
         x_t = torch.randn_like(observed)    # current state x_t, initialized to x_N ~ N(0, I)
 
-        # Algorithm 1, line 2: iterate backwards from t = T - 1 down to 0
-        for index in tqdm(range(steps - 1, -1, -1), disable=not progress, desc="DPS"):
+        description = "DPS Armijo" if use_armijo else "DPS"
+        for index in tqdm(range(steps - 1, -1, -1), disable=not progress, desc=description):
             x_t = x_t.detach().requires_grad_(True)
             time = schedule["timesteps"][index].reshape(1)  # t
 
@@ -177,37 +294,56 @@ def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
 
             # Compute grad_{x_t} ||y - x_hat_0(x_t)||_2 for likelihood guidance
             gradient, residual_norm = measurement_gradient(x_t, x_hat_0, observed)
-    
-            with torch.no_grad():
-                # Algorithm 1, lines 5-7: unconditional DDPM reverse step
-                # x'_{t-1} = mu_theta(x_t, t) + sigma_t * z, where z ~ N(0, I) for t > 0
-                x_prime_prev = mean.detach()    # proposal
-                if index > 0:
-                    z = torch.randn_like(x_t)
-                    x_prime_prev = x_prime_prev + (0.5 * log_var.detach()).exp() * z
 
-                # Algorithm 1, lines 8-9: DPS posterior conditioning step
-                # x_{t-1} = x'_{t-1} - \zeta' \nabla_{x_t} ||y - \hat{x}_0(x_t)||_2
-                x_t = x_prime_prev - scale * gradient
-    
-                if not torch.isfinite(x_t).all():
-                    raise FloatingPointError(f"Non-finite DPS state at timestep {int(time.item())}.")
-                trace.append({
-                    "timestep": int(time.item()),
-                    "residual_norm": residual_norm.item(),
-                    "gradient_norm": gradient.norm().item(),
-                })
-            
+            diagnostics = {}
+            if use_armijo:
+                x_t, diagnostics = _armijo_update(
+                    x_t, mean, log_var, index, gradient, residual_norm,
+                    observed, model, schedule, initial_scale=initial_scale,
+                    contraction=contraction, sufficient_decrease=sufficient_decrease,
+                    max_trials=max_trials, clip_denoised=clip_denoised,
+                )
+            else:
+                x_t = _fixed_update(x_t, mean, log_var, index, gradient, scale) # original paper
+
+            timestep = int(time.item())
+
+            if not torch.isfinite(x_t).all():
+                raise FloatingPointError(f"Non-finite {description} state at timestep {timestep}.")
+            trace.append({
+                "timestep": timestep,
+                "residual_norm": residual_norm.item(),
+                "gradient_norm": gradient.norm().item(),
+                **diagnostics,
+            })
+
             # Release each graph rather than retaining the sampling trajectory.
             del output, mean, log_var, x_hat_0, gradient
-    
-    # Returns final restored sample x_0
+
     return x_t.detach(), trace
 
 
 def denoise_dps(observed, sigma, model, *, steps=1000, seed=123, scale=1.0,
+                use_armijo=False, initial_scale=1.0, contraction=0.5,
+                sufficient_decrease=1e-4, max_trials=8,
                 clip_denoised=True, progress=True):
-    """Restore one RGB256 NumPy observation; return unclipped image and diagnostics."""
+    """Restore one RGB256 NumPy observation using the selected DPS update.
+
+    @param observed NumPy observation of shape (256, 256, 3) in image units.
+    @param sigma Noise standard deviation on the [0, 1] intensity scale.
+    @param model Pretrained network with RGB noise and variance outputs.
+    @param steps Number of reverse diffusion updates, from 2 to 1000.
+    @param seed Seed for the initial state and stochastic proposals.
+    @param scale Measurement gradient multiplier in fixed mode.
+    @param use_armijo Whether to use the local Armijo search for the multiplier.
+    @param initial_scale First step size to try in Armijo mode.
+    @param contraction Factor in (0, 1) used to shrink a rejected Armijo step.
+    @param sufficient_decrease Armijo coefficient in (0, 1).
+    @param max_trials Maximum number of extra network evaluations per Armijo update.
+    @param clip_denoised Whether to clip interim clean predictions to [-1, 1].
+    @param progress Whether to display a progress bar.
+    @return Tuple of the unclipped float64 RGB image and per-step diagnostics.
+    """
     observed = np.asarray(observed, dtype=np.float32)
     if observed.shape != (256, 256, 3):
         raise ValueError("The pretrained model requires a 256x256 RGB observation.")
@@ -222,6 +358,11 @@ def denoise_dps(observed, sigma, model, *, steps=1000, seed=123, scale=1.0,
         steps=steps,
         seed=seed,
         scale=scale,
+        use_armijo=use_armijo,
+        initial_scale=initial_scale,
+        contraction=contraction,
+        sufficient_decrease=sufficient_decrease,
+        max_trials=max_trials,
         clip_denoised=clip_denoised,
         progress=progress,
     )
