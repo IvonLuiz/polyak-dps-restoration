@@ -11,6 +11,13 @@ import numpy as np
 
 
 def _arrays(reference, measurement, response):
+    """Normalize and validate the inputs.
+
+    @param reference Candidate image in HxW or HxWxC layout.
+    @param measurement Observed image of the same shape.
+    @param response HxW frequency response of the periodic operator.
+    @return Validated arrays as (float64 reference, float64 measurement, complex128 response).
+    """
     reference = np.asarray(reference, dtype=np.float64)
     measurement = np.asarray(measurement, dtype=np.float64)
     response = np.asarray(response, dtype=np.complex128)
@@ -27,7 +34,12 @@ def _arrays(reference, measurement, response):
 
 
 def apply_operator(image, response):
-    """Apply a periodic linear operator independently to each image channel."""
+    """Apply a periodic linear operator independently to each image channel.
+
+    @param image Input image in HxW or HxWxC layout.
+    @param response HxW frequency response applied to every channel.
+    @return Real image after applying the operator.
+    """
     image = np.asarray(image, dtype=np.float64)
     response = np.asarray(response, dtype=np.complex128)
 
@@ -42,7 +54,13 @@ def apply_operator(image, response):
 
 
 def residual_energy(estimate, measurement, response):
-    """Return ||A * estimate - measurement||_2 squared without normalization."""
+    """Return ||A * estimate - measurement||_2 squared without normalization.
+
+    @param estimate Candidate image before applying the operator.
+    @param measurement Observed image in the same intensity units.
+    @param response HxW frequency response of the measurement operator.
+    @return Squared residual norm summed across pixels and channels.
+    """
     residual = apply_operator(estimate, response) - measurement
     return float(np.sum(residual**2))
 
@@ -56,6 +74,12 @@ def penalized_correction(reference, measurement, response, weight):
     where z_hat, y_hat, and A_hat are the Fourier transforms of the reference, measurement, 
     and response, respectively. The solution is computed in the frequency domain and then
     transformed back to the spatial domain using the inverse Fourier transform.
+
+    @param reference Starting restoration the solution should stay close to.
+    @param measurement Observed image.
+    @param response HxW frequency response of the measurement operator.
+    @param weight Nonnegative coefficient of half the squared measurement residual.
+    @return Real corrected image with the same shape as reference.
     """
     reference, measurement, response = _arrays(reference, measurement, response)
 
@@ -95,6 +119,14 @@ def discrepancy_ball_projection(reference, measurement, response, tau, *,
 
     The multiplier mu solves x(mu)=(I+mu A*A)^-1(z+mu A*y). If z is already
     feasible, the Euclidean projection is z and mu=0.
+
+    @param reference Restoration to project.
+    @param measurement Observed image.
+    @param response HxW frequency response of the measurement operator.
+    @param tau Upper bound on the squared measurement residual.
+    @param relative_tolerance Tolerance scaled by max(tau, 1) for checking the boundary.
+    @param max_iterations Maximum number of bisection iterations after bracketing.
+    @return BallProjection with the estimate, KKT multiplier, whether correction was needed, iteration count, and squared residual.
     """
     reference, measurement, response = _arrays(reference, measurement, response)
     if not np.isfinite(tau) or tau < 0:
@@ -148,7 +180,15 @@ def discrepancy_ball_projection(reference, measurement, response, tau, *,
 
 
 def kkt_diagnostics(reference, projection, measurement, response, tau):
-    """Evaluate primal feasibility, stationarity and complementarity residuals."""
+    """Evaluate primal feasibility, stationarity and complementarity residuals.
+
+    @param reference Starting restoration used in the projection.
+    @param projection BallProjection to check.
+    @param measurement Observed image.
+    @param response HxW frequency response of the measurement operator.
+    @param tau Upper bound on the squared measurement residual.
+    @return Dictionary with primal violation, stationarity norm, and absolute complementarity residual.
+    """
     reference, measurement, response = _arrays(reference, measurement, response)
     estimate = projection.estimate
     residual = apply_operator(estimate, response) - measurement

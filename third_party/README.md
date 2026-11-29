@@ -1,6 +1,6 @@
 # DDRM source provenance
 
-`scripts/setup_ddrm.py` clones https://github.com/bahjat-kawar/ddrm at revision
+`python -m evaluation.setup_ddrm` clones https://github.com/bahjat-kawar/ddrm at revision
 `32b6b3ccfda532ba01c9cc5b6e7456c3a06a6ca2`. The upstream MIT license remains in
 `ddrm/LICENSE`. The generated checkout is excluded from version control.
 
