@@ -1,0 +1,183 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazilian]{babel}
+\usepackage{amsmath,amssymb,booktabs,url}
+\begin{document}
+\title{Restauração de imagens com filtro de Wiener e modelos de difusão: uma análise de estimação e otimização}
+\author{\IEEEauthorblockN{Nome do autor}\IEEEauthorblockA{Programa de Pós-Graduação\\Instituição\\Cidade, Brasil\\E-mail}}
+\maketitle
+\begin{abstract}
+Este trabalho apresenta um estudo preliminar sobre a remoção de ruído em imagens com o filtro de Wiener e dois métodos baseados em modelos de difusão: Denoising Diffusion Restoration Models (DDRM) e Diffusion Posterior Sampling (DPS). Também investigamos a relação entre esses métodos e conceitos de otimização. Em um experimento quadrático, algoritmos iterativos buscam a solução de Wiener. Em outro, aplicamos correções que aproximam imagens restauradas da observação ruidosa. Os resultados iniciais mostram que uma aproximação excessiva à observação pode trazer o ruído de volta. A avaliação é exploratória e precisa ser ampliada.
+\end{abstract}
+\begin{IEEEkeywords}remoção de ruído, filtro de Wiener, difusão, otimização, restauração de imagens.\end{IEEEkeywords}
+\section{Introdução}
+Uma imagem obtida por uma câmera ou transmitida por um sistema pode conter ruído. A restauração busca recuperar a imagem de interesse a partir dessa observação. O mesmo problema aparece em áudio, por exemplo, quando uma gravação musical contém ruído de fundo.
+
+Começamos com imagens porque elas permitem visualizar tanto o ruído quanto os detalhes preservados. O objetivo de longo prazo é levar essas ideias para áudio e música. Até o momento, os experimentos apresentados aqui foram realizados apenas com imagens.
+
+Comparamos o filtro de Wiener com DDRM e DPS, que utilizam modelos de difusão pré-treinados \cite{ddrm,dps}. Também estudamos o papel da otimização ao resolver um problema associado a Wiener e ao ajustar a consistência de uma imagem restaurada com a observação.
+\section{Formulação do problema}
+Usamos $S$ para a imagem de referência, $N$ para o ruído e $X$ para a imagem observada. No caso mais simples,
+\begin{equation}X=S+N.\label{eq:obs}\end{equation}
+Nos experimentos de remoção de ruído, adicionamos ruído gaussiano artificial à referência. Para estudar também o desfoque, usamos $X=AS+N$, em que $A$ representa a degradação conhecida.
+\subsection{Filtro de Wiener}
+O filtro de Wiener procura reduzir o erro quadrático médio entre o sinal desejado e a estimativa, usando informações estatísticas sobre o sinal e o ruído \cite{wiener}. Utilizamos duas versões: uma local, que estima estatísticas em pequenas regiões da imagem observada, e uma espectral, que utiliza estatísticas de imagens de treinamento.
+
+A versão espectral é uma referência linear de mínimo erro quadrático para as estatísticas adotadas. Se o modelo de sinal e ruído também for gaussiano, sua solução coincide com a média e a moda da distribuição posterior desse modelo. Essas hipóteses são aproximações para imagens naturais.
+
+\subsection{Modelos de difusão}
+Modelos de difusão aprendem a remover ruído em uma sequência de etapas para gerar imagens \cite{ddpm}. Essa capacidade também permite usar o modelo pré-treinado em tarefas de restauração, como a remoção de ruído \cite{ddrm,dps}.
+
+Durante o treinamento, uma amostra de dado limpo $S_0$ sofre adição crescente de ruído. Em uma etapa $t$, podemos representar a imagem ruidosa por
+\begin{equation}
+S_t=\sqrt{\bar{\alpha}_t}\,S_0+
+\sqrt{1-\bar{\alpha}_t}\,\epsilon,
+\label{eq:forward}
+\end{equation}
+sendo o valor $\bar{\alpha}_t$ responsável por controlar a proporção entre a amostra original $S_0$ e o ruído ruído gaussiano $\epsilon$ com média zero e variância unitária. O $S_t$ é um estado intermediário do processo de difusão.
+
+A rede é treinada para prever o ruído adicionado. Chamando essa previsão de $\epsilon_\theta(S_t,t)$, uma função de treinamento usual é
+\begin{equation}
+\mathcal{L}(\theta)=
+\mathbb{E}\!\left[\|\epsilon-\epsilon_\theta(S_t,t)\|^2\right].
+\end{equation}
+Os parâmetros $\theta$ são os pesos da rede. A esperança representa a média sobre imagens, etapas e ruídos usados no treinamento. Depois de treinada, a rede é usada em sentido inverso: começamos com um estado ruidoso e produzimos estados progressivamente menos ruidosos.
+
+Uma estimativa provisória da imagem limpa pode ser obtida rearranjando a Equação~\eqref{eq:forward} e substituindo o ruído verdadeiro pela previsão da rede:
+\begin{equation}
+\widetilde{S}_0(S_t)=
+\frac{S_t-\sqrt{1-\bar{\alpha}_t}\,
+\epsilon_\theta(S_t,t)}{\sqrt{\bar{\alpha}_t}}.
+\label{eq:pred}
+\end{equation}
+
+Especificamente para a tarefa de remoção de ruído de uma imagem, autores se basearam na idea da difusão e propuseram maneiras de alcançar boa performance sem alucinar durante o processo interativo da rede. O DDRM combina um modelo pré-treinado com uma descrição conhecida da degradação e da intensidade do ruído \cite{ddrm}. O DPS também usa a imagem observada para orientar a restauração, mas acrescenta uma correção baseada no gradiente do erro de medição em cada etapa \cite{dps}.
+
+No DDRM, a degradação linear $A$ é analisada por decomposição em valores singulares, que identifica quais componentes da imagem são observadas e com que intensidade. No experimento de remoção de ruído, $A$ é a identidade: todos os componentes são observados, embora estejam ruidosos.
+
+Já no DPS, compara-se a observação $X$ com o resultado que seria obtido ao aplicar $A$ à previsão limpa da Equação~\eqref{eq:pred}. Foi utilizado a medida de diferença como a norma do resíduo:
+\begin{equation}
+d_t(S_t)=\|X-A\widetilde{S}_0(S_t)\|_2.
+\label{eq:dps-residuo}
+\end{equation}
+O gradiente de $d_t$ em relação a $S_t$ atravessa a rede. Ele orienta a correção do próximo estado, enquanto os pesos da rede permanecem fixos. O código trabalha na escala da rede, obtida por $X_{\mathrm{modelo}}=2X-1$; por isso, o desvio padrão do ruído também é multiplicado por dois.
+
+Uma saída de DDRM ou DPS é uma amostra obtida por um procedimento aproximado. Ela não é automaticamente igual à estimativa de Wiener, à média posterior ou à solução de máximo a posteriori.
+
+
+\section{Otimização nos experimentos}
+\subsection{Wiener como problema quadrático}
+Sob um modelo gaussiano, a versão espectral de Wiener pode ser obtida minimizando uma função que combina dois objetivos: manter a estimativa próxima da observação e favorecer sinais compatíveis com as estatísticas adotadas:
+\begin{equation}
+J(S)=\frac{\|AS-X\|^2}{2\sigma_N^2}
++\frac{1}{2}(S-\mu_S)^\top R_{SS}^{-1}(S-\mu_S),
+\end{equation}
+em que $\sigma_N$ é o desvio padrão do ruído, $\mu_S$ é a média adotada e $R_{SS}$ descreve a covariância do sinal. O primeiro termo mede a diferença em relação à observação; o segundo expressa o conhecimento prévio sobre o sinal.
+
+O gradiente indica como a função varia quando a imagem estimada muda. Na descida de gradiente, atualizamos a estimativa na direção oposta:
+\begin{equation}
+S^{(k+1)}=S^{(k)}-\eta_k\nabla J(S^{(k)}),
+\label{eq:gd}
+\end{equation}
+em que $k$ é a iteração e $\eta_k$ é o tamanho do passo. Um passo inadequado pode tornar a convergência lenta ou instável. O gradiente conjugado também usa gradientes, mas escolhe direções combinando informações de iterações anteriores. Newton usa, além do gradiente, a Hessiana, que descreve a curvatura da função. Neste problema quadrático, a Hessiana é constante e, se o sistema de Newton for resolvido exatamente, o mínimo é obtido em um passo.
+
+O número de condição compara a maior e a menor curvatura da função. Uma diferença grande entre elas pode tornar a descida de gradiente lenta. O gradiente conjugado pode precisar de menos iterações, mas o custo de cada método deve ser medido: uma iteração não tem necessariamente o mesmo custo em todos eles.
+
+Para o modelo e as condições de contorno usados, a solução pode ser calculada diretamente em frequência. Também resolvemos o problema com descida de gradiente, gradiente conjugado e Newton em pequenos recortes. Quando convergem para o mesmo mínimo, esses algoritmos reproduzem a solução quadrática. A comparação permite estudar convergência e custo quando já conhecemos a solução. No experimento com desfoque, a média é estimada a partir da observação.
+
+Investigamos ainda a parada antecipada de um algoritmo sem o termo de conhecimento prévio. A melhor iteração foi identificada consultando a imagem limpa. Essa escolha serve apenas para análise, pois a referência normalmente não está disponível em uma aplicação real.
+
+
+\subsection{Consistência com a observação}
+A saída do DDRM ou DPS pode ser verificada sua compatibilidade com a observação. Esse trabalho propõe procurar uma imagem próxima da saída gerada, mas cuja diferença em relação à medição não ultrapasse um limite. Esse limite pode ser escolhido a partir da energia esperada do ruído.
+
+Chamando a saída gerada de $Z$, essa correção pode ser escrita como
+\begin{equation}
+\min_S \frac{1}{2}\|S-Z\|^2
+\quad\text{sujeito a}\quad
+\|AS-X\|^2\leq\tau.
+\label{eq:bola}
+\end{equation}
+O objetivo mantém a solução próxima de $Z$; a restrição exige que ela seja compatível com a observação. Usamos $\tau=c\,m\sigma_N^2$, em que $m$ é o número de valores observados e $c$ controla a tolerância. Com $c=1$, o limite corresponde à energia esperada do ruído, não necessariamente à energia exata de cada realização.
+
+Outra forma é usar uma penalidade:
+\begin{equation}
+\min_S \frac{1}{2}\|S-Z\|^2+
+\frac{\lambda}{2}\|AS-X\|^2.
+\label{eq:penalidade}
+\end{equation}
+O parâmetro $\lambda$ controla a importância da fidelidade à observação. No experimento, verificamos numericamente que a solução restrita coincide com a penalizada quando $\lambda$ é o multiplicador apropriado para aquela restrição. Se a imagem gerada já satisfaz a restrição, a projeção não a altera.
+
+Aproximar a restauração da observação pode recuperar informação útil, mas uma aproximação excessiva também pode trazer ruído de volta. No caso da Equação~\eqref{eq:obs}, exigir igualdade exata com a observação equivale a devolver a própria imagem ruidosa.
+
+Também foi implementado uma variante experimental do DPS que utiliza a regra de Armijo para escolher a intensidade de uma correção por gradiente. A regra busca diminuir um erro local em cada etapa. Essa diminuição não garante uma imagem final melhor. A variante ainda precisa ser avaliada com o modelo completo.
+
+Na variante, calculamos $g_t=\nabla_{S_t}d_t(S_t)$ e testamos passos positivos $a$ até satisfazer
+\begin{equation}
+d_t(S_t-a g_t)\leq d_t(S_t)-c_1a\|g_t\|^2,
+\end{equation}
+em que $c_1$ é uma constante pequena. Se a condição falha, reduzimos o passo e testamos novamente. Cada teste exige outra avaliação da rede. A garantia de diminuição vale para esse teste local; a proposta estocástica da próxima etapa é diferente, de modo que a condição não assegura melhora da trajetória inteira.
+\section{Configuração experimental}
+No piloto, utilizamos imagens do Tiny ImageNet \cite{tiny}. As imagens originais têm resolução de $64\times64$ pixels e foram ampliadas para $256\times256$ antes da adição de ruído, para atender à entrada do modelo de difusão pré-treinado.
+
+O resultado a seguir corresponde a uma imagem colorida, com ruído gaussiano de desvio padrão $25/255$. Todos os métodos receberam a mesma observação. O DDRM utilizou 20 avaliações da rede e o DPS, 500 etapas. Para o Wiener espectral, as estatísticas foram estimadas a partir de imagens de treinamento; a janela do Wiener local foi escolhida em um conjunto de calibração separado.
+
+Medimos PSNR e SSIM por comparação com a referência. Em geral, valores maiores indicam maior semelhança. As métricas foram calculadas sem limitar os valores das imagens restauradas ao intervalo de exibição.
+
+\subsection{Avaliação em ImageNet}
+O protocolo principal usa as 1.000 imagens de validação da lista adotada no DDRM \cite{ddrm}. As imagens são recortadas no centro e redimensionadas para $256\times256$ em RGB antes da adição do ruído. A primeira rodada usa desvio padrão de $25/255$. Cada observação ruidosa é salva uma vez e reutilizada por todos os métodos. O espectro do Wiener é estimado em outras 1.000 imagens. Usamos 200 imagens adicionais para ajustar a janela do Wiener local.
+
+A comparação inclui os dois filtros de Wiener, o DDRM com 20 passos e o DPS com 1.000 passos, com e sem Armijo. Fixamos a escala do DPS em $0{,}4$ para todos os níveis de ruído. A variante com Armijo parte desse mesmo valor em cada busca. Para a saída do DPS de escala fixa, medimos também o efeito da projeção final na bola de raio $\sigma\sqrt{n}$, centrada na observação, em que $n$ é o número de valores RGB. Reportamos qualidade, tempo por imagem, avaliações da rede e retropropagações. As diferenças entre variantes são calculadas na mesma imagem ruidosa.
+
+Uma avaliação complementar usa 20 imagens de validação e $\sigma=0{,}05$ na escala $[0,1]$. Comparamos DPS com 100 e 1.000 passos e DDRM com 20 passos. O DPS de 1.000 passos segue o cronograma descrito pelos autores \cite{dps} e usa a mesma escala fixa de $0{,}4$ do DPS de 100 passos. Os métodos de difusão compartilham o modelo pré-treinado incondicional em precisão de 32 bits.
+
+\section{Resultados preliminares}
+A Tabela~\ref{tab:resultado} apresenta a comparação para uma única imagem. Os valores ainda não permitem concluir qual método é superior em geral.
+\begin{table}[htbp]
+\caption{Resultados preliminares para uma imagem com ruído $25/255$.}
+\label{tab:resultado}\centering
+\begin{tabular}{lcc}\toprule
+Método & PSNR (dB) & SSIM \\\midrule
+Imagem ruidosa & 20,19 & 0,466 \\
+Wiener local & 27,15 & 0,813 \\
+Wiener espectral & 30,49 & 0,889 \\
+DDRM & 33,69 & 0,942 \\
+DPS & 27,49 & 0,740 \\\bottomrule
+\end{tabular}\end{table}
+
+Nessa imagem, o DDRM apresentou os maiores valores de PSNR e SSIM entre as configurações testadas. Os métodos utilizaram custos computacionais e quantidades de etapas diferentes; além disso, o modelo de difusão e o prior de Wiener foram obtidos a partir de conjuntos de treinamento distintos.
+
+Na Tabela~\ref{tab:consistencia}, comparamos cada restauração da Tabela~\ref{tab:resultado} antes e depois da projeção descrita na Equação~\eqref{eq:bola}. Usamos a mesma observação e a mesma saída de cada método, sem repetir a amostragem. Para os dois métodos, adotamos $c=1$, de modo que o limite é dado pela energia esperada do ruído. A coluna $D$ mostra a energia da diferença entre a restauração e a observação, dividida pela energia esperada do ruído. Assim, a projeção atua quando $D>1$.
+
+\begin{table}[htbp]
+\caption{Efeito da projeção com $c=1$ na imagem piloto.}
+\label{tab:consistencia}
+\centering
+\begin{tabular}{lccc}
+\toprule
+Saída & PSNR (dB) & SSIM & $D$ \\
+\midrule
+DDRM original & 33,69 & 0,942 & 0,99994 \\
+DDRM com projeção & 33,69 & 0,942 & 0,99994 \\
+DPS original & 27,49 & 0,740 & 1,15626 \\
+DPS com projeção & 27,95 & 0,765 & 1,00000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As saídas originais já incorporam a observação durante a restauração. A comparação mede o efeito de uma correção adicional aplicada à imagem final. O DDRM permaneceu igual porque sua saída já satisfazia o limite. No DPS, a projeção aumentou o PSNR em 0,46~dB nessa imagem. Ao impor igualdade exata, ambos devolvem a observação ruidosa, com PSNR de 20,19~dB. Em um teste separado, a penalidade com $\lambda=0{,}1$ levou o DPS a 28,03~dB. A escolha de $\lambda$ requer calibração em outras imagens.
+
+Essas observações são preliminares. A imagem de referência também pode conter ruído ou artefatos próprios; assim, uma saída visualmente agradável nem sempre terá as maiores métricas em relação a ela.
+\section{Conclusão e próximos passos}
+O estudo relaciona estimação estatística, otimização e modelos de difusão por meio da restauração de imagens. O problema quadrático de Wiener oferece uma solução conhecida para estudar algoritmos de otimização. A análise de consistência ilustra que forçar a restauração a reproduzir uma observação ruidosa pode prejudicar o resultado.
+
+Pretendemos avaliar mais imagens, níveis de ruído e sementes, escolhendo os parâmetros no conjunto de calibração. Também pretendemos executar a variante de Armijo no DPS e comparar seu custo e seus resultados com o passo fixo. Após consolidar os experimentos em imagens, a intenção é investigar a transferência para áudio musical com um modelo de difusão apropriado.
+\begin{thebibliography}{00}
+\bibitem{wiener} N. Wiener, \emph{Extrapolation, Interpolation, and Smoothing of Stationary Time Series}. MIT Press, 1949.
+\bibitem{ddpm} J. Ho, A. Jain e P. Abbeel, ``Denoising diffusion probabilistic models,'' em \emph{Advances in Neural Information Processing Systems}, 2020.
+\bibitem{ddrm} B. Kawar, M. Elad, S. Ermon e J. Song, ``Denoising diffusion restoration models,'' em \emph{Advances in Neural Information Processing Systems}, 2022.
+\bibitem{dps} H. Chung, J. Kim, M. T. McCann, M. L. Klasky e J. C. Ye, ``Diffusion posterior sampling for general noisy inverse problems,'' em \emph{International Conference on Learning Representations}, 2023.
+\bibitem{tiny} Stanford CS231n, ``Tiny ImageNet visual recognition challenge dataset.'' Disponível em: \url{https://cs231n.stanford.edu/tiny-imagenet-200.zip}.
+\end{thebibliography}
+\end{document}

@@ -1,0 +1,636 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[brazil]{babel}
+\usepackage{amsmath,amssymb,booktabs}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\definecolor{oceano}{HTML}{114B58}
+\definecolor{ambar}{HTML}{A65517}
+\setbeamercolor{structure}{fg=oceano}
+\setbeamercolor{frametitle}{fg=oceano,bg=white}
+\setbeamercolor{alerted text}{fg=ambar}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\setbeamertemplate{itemize item}[circle]
+\setbeamertemplate{bibliography item}[text]
+\graphicspath{{figuras/}}
+\newcommand{\norm}[1]{\lVert#1\rVert_2}
+\newcommand{\E}{\mathbb E}
+\newcommand{\painel}[2][]{\centering\includegraphics[width=\linewidth,height=0.61\textheight,keepaspectratio,#1]{#2}}
+\input{resultados}
+\title{Restauração de imagens com Wiener e difusão}
+\subtitle{Estimação estatística, DPS, DDRM e técnicas de otimização}
+\author{}
+\date{}
+
+\begin{document}
+\begin{frame}
+  \centering
+  {\Large\color{oceano}\inserttitle\par}
+  {\small\insertsubtitle\par}
+  \medskip
+  \includegraphics[width=\linewidth,height=0.58\textheight,keepaspectratio]{abertura.png}
+
+  \small ImageNet, RGB, $256\times256$, com ruído gaussiano de desvio padrão $25/255$.
+\end{frame}
+
+\begin{frame}{Objetivo}
+  \begin{itemize}
+    \item Investigar a restauração de imagens com ruído gaussiano aditivo.
+    \item Estudo comparativo de:
+    \begin{itemize}
+      \item Filtros Wiener local
+      \item Filtros Wiener espectral
+      \item Difusão com DPS e DDRM (IA)
+      \item Difusão com técnicas de otimização para reduzir alucinação: projeção de consistência e regra de Armijo
+    \end{itemize}
+  \end{itemize}
+\end{frame}
+
+
+\section{Degradação e estimação}
+\begin{frame}{Problema: sinal degradado. Estudo focadm em imagens.}
+\[
+X=A(S)+N
+\]
+\painel{degradacoes.png}
+
+\small $S$ é a referência limpa, $A$ é o operador de medição, $N$ é o ruído e $X$ é o que observamos. Os painéis de desfoque e máscara ilustram outros problemas inversos.
+\end{frame}
+
+\begin{frame}{O caso estudado nas tabelas}
+\[
+A=I,\qquad X=S+N,\qquad N\sim\mathcal N(0,\sigma_N^2 I).
+\]
+\begin{itemize}
+\item Na escala $[0,1]$, $\sigma_N=25/255\approx0{,}098$ é o desvio padrão do ruído por componente RGB.
+\item Para $m=256\cdot256\cdot3$, a energia média do ruído é $\E\norm{N}^2=m\sigma_N^2$.
+\item Cada realização de ruído é salva e reutilizada por todos os métodos. A referência limpa é usada para calcular as métricas.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Wiener começa com um problema de estimação}
+Queremos estimar um valor limpo $S$ a partir de $X$ \cite{wiener}. Escolhemos uma regra afim
+\[
+\hat S=\mu_S+h(X-\mu_X).
+\]
+Se $S_c=S-\mu_S$ e $X_c=X-\mu_X$, o erro quadrático esperado é
+\[
+J(h)=\E[(S_c-hX_c)^2]
+=\sigma_{SS}-2h\sigma_{XS}+h^2\sigma_{XX}.
+\]
+Derivando, obtemos
+\[
+J'(h)=-2\sigma_{XS}+2h\sigma_{XX}=0
+\qquad\Longrightarrow\qquad h=\frac{\sigma_{XS}}{\sigma_{XX}}.
+\]
+\end{frame}
+
+\begin{frame}{O ganho tem uma interpretação simples}
+Se $N$ tem média zero e é não correlacionado com $S$,
+\[
+\sigma_{XS}=\sigma_{SS},\qquad
+\sigma_{XX}=\sigma_{SS}+\sigma_N^2,\qquad
+h=\frac{\sigma_{SS}}{\sigma_{SS}+\sigma_N^2}.
+\]
+{\small $\sigma_{SS}$ e $\sigma_{XX}$ representam variâncias; $\sigma_{XS}$ representa covariância.}
+
+\begin{exampleblock}
+O ganho funciona preservando mais as oscilações onde a variância do sinal é maior.
+\end{exampleblock}
+\end{frame}
+
+\begin{frame}{Wiener local e o uso de estatísticas locais}
+O filtro Wiener Local (Filtro de Lee \cite{lee}) estima estatísticas pixel a pixel localmente usando uma janela. O ganho de Wiener vem da minimização do erro quadrático esperado.
+
+Dado que $v_X \approx v_S + \sigma_N^2$ estimamos a variância do sinal como $\widehat v_S = \max(v_X - \sigma_N^2, 0)$. 
+
+A estimativa de $S$ é então ajustada pela diferença entre a observação e a média local, ponderada pelo ganho.
+
+\[
+\hat S(p)=\mu_X(p)+
+\frac{\widehat v_S(p)}{v_X(p)}[X(p)-\mu_X(p)].
+\]
+
+\small O tamanho da janela foi escolhido usando um conjunto de calibração. Janelas pequenas acompanham mudanças locais, mas usam menos pixels para estimar a variância.
+\end{frame}
+
+\begin{frame}{Wiener local (Filtro de Lee)}
+  \painel{wiener_local.png}
+\end{frame}
+
+\begin{frame}{Wiener espectral}
+Em vez de tratar o problema localmente, podemos calcular um ganho por frequência, com a FFT 2D. O ganho passa a depender da direção e da escala espacial:
+\[
+H_{\rm W}(u,v)=\frac{P_S(u,v)}{P_S(u,v)+\sigma_N^2},
+\]
+onde $P_S(u, v)$ é o espectro de potência esperado das imagens limpas, estimado em um conjunto de treino.
+
+Aplicamos o ganho ao espectro da observação centrada, fazemos a FFT inversa e recolocamos a média.
+
+\begin{block}{}
+Frequências altas, onde a energia das imagens naturais costuma ser baixa (baixa potência esperada de sinal) frente ao ruído branco, recebem ganhos menores, próximos de zero.
+\end{block}
+\end{frame}
+
+\begin{frame}{Wiener espectral: pode lidar com degradação}
+Caso trabalhemos com degradação no futuro, a wiener espectral lida bem pois, com a FFT, a degradação é transformada em multiplicação pela resposta $H_A(u,v)$:
+\[
+X = A(S) + N \qquad
+H_{\rm W}(u,v)=
+\frac{H_A(u,v)^*P_S(u,v)}
+{|H_A(u,v)|^2P_S(u,v)+P_N(u,v)}.
+\]
+Se o desfoque atenua fortemente uma frequência, a divisão direta por $H_A$ pode amplificar o ruído. O termo $P_N$ modera essa amplificação.
+\begin{itemize}
+\item Para $A=I$, recuperamos o ganho anterior.
+\item Uma máscara espacial mistura frequências. Nesse caso, a forma escalar por frequência precisa ser substituída por uma solução com o operador de máscara.
+\end{itemize}
+\end{frame}
+
+\section{Difusão e consistência}
+
+\begin{frame}{Da difusão física à difusão em imagens}
+\painel[height=0.49\textheight]{difusao_fisica.png}
+
+\small Assim como a gota de corante se espalha na água, a estrutura de uma imagem fica menos evidente à medida que se adiciona ruído. Sohl-Dickstein et al. \cite{sohl2015} propuseram aprender a dinâmica inversa para gerar dados a partir do ruído.
+\end{frame}
+
+\begin{frame}{O processo direto e o processo inverso}
+\painel{difusao_processo.png}
+
+\small Da esquerda para a direita, o processo direto adiciona ruído. No sentido inverso, o modelo usa suas previsões para gerar estados progressivamente menos ruidosos. Na figura, $x_t$ tem o mesmo papel que $S_t$ nestes slides. \cite{ddpm}
+\end{frame}
+
+\begin{frame}{Como muda a distribuição dos dados?}
+\painel[height=0.57\textheight]{difusao_probabilidade.png}
+
+\small Na fileira de cima, aleatorizamos uma distribuição inicialmente estruturada. Na fileira de baixo, o modelo percorre o sentido inverso e aproxima a distribuição dos dados. As duas fileiras mostram conjuntos de amostras em diferentes instantes. \cite{sohl2015,ddpm}
+\end{frame}
+
+\begin{frame}{Difusão direta: de $S_0$ até $S_t$}
+\[
+S_t=\sqrt{\bar\alpha_t}\,S_0+
+\sqrt{1-\bar\alpha_t}\,\epsilon,\qquad
+\bar\alpha_t=\prod_{j=1}^{t}(1-\beta_j),\quad
+\epsilon\sim\mathcal N(0,I).
+\]
+\begin{itemize}
+\item $S_0$ é a imagem limpa. $t$ conta os passos do processo direto e $S_t$ é a imagem ruidosa no passo $t$.
+\item $\beta_j$ controla quanto ruído novo é adicionado no passo $j$. O produto $\bar\alpha_t$ indica quanto da contribuição do sinal se preserva até $t$.
+\item $\sqrt{\bar\alpha_t}$ multiplica a imagem limpa e $\sqrt{1-\bar\alpha_t}$ multiplica o ruído. À medida que $t$ cresce, o primeiro peso diminui e o segundo aumenta.
+\item $\epsilon\sim\mathcal N(0,I)$ é ruído gaussiano artificial, de média zero e variância unitária por componente. $I$ é a matriz identidade, que indica componentes independentes.
+\end{itemize}
+\small A expressão segue a Eq.~(4) do DDPM \cite{ddpm}.
+\end{frame}
+
+\begin{frame}{Difusão: O que a rede prevê?}
+No DDPM \cite[Eq.~(14)]{ddpm}, treinamos $\epsilon_\theta$ para estimar o ruído adicionado à imagem em cada instante:
+\[
+\min_\theta\ \E_{S_0,t,\epsilon}
+  \left[\norm{\epsilon-\epsilon_\theta(S_t,t)}^2\right].
+\]
+A previsão de imagem limpa vem do rearranjo da equação direta:
+\[
+\hat S_0(S_t)=
+\frac{S_t-\sqrt{1-\bar\alpha_t}\,\epsilon_\theta(S_t,t)}
+{\sqrt{\bar\alpha_t}}.
+\]
+Nos experimentos usamos o mesmo checkpoint incondicional de ImageNet a $256\times256$ para DPS e DDRM.
+\end{frame}
+
+\begin{frame}{Difusão: Exemplos de geração pelo DDPM}
+\painel{difusao_exemplos.png}
+
+\small Cada linha mostra uma sequência de previsões da imagem limpa durante a amostragem, do início ruidoso à imagem gerada. Os exemplos são de geração incondicional no CIFAR-10. \cite[Fig.~6]{ddpm}
+\end{frame}
+
+\begin{frame}{Difusão para restaurar imagens: DPS e DDRM}
+Na restauração, já temos uma observação $X$ de uma imagem específica. Usamos o modelo de difusão para orientar as previsões e incorporamos a informação de $X$ a cada etapa.
+\begin{block}{DPS}
+O \emph{Diffusion Posterior Sampling} calcula um gradiente de consistência com a medição para corrigir a proposta do próximo estado. \cite{dps}
+\end{block}
+\begin{block}{DDRM}
+O \emph{Denoising Diffusion Restoration Models} incorpora a observação, o operador de degradação e a intensidade do ruído na própria atualização. \cite{ddrm}
+\end{block}
+\end{frame}
+
+\begin{frame}{Diffusion Posterior Sampling (DPS)}
+A ideia é usar essa previsão limpa $\hat{S}_0(S_t)$ para guiar a geração.
+\[
+d_t(S_t)=\norm{X-A(\hat S_0(S_t))},\qquad
+g_t=\nabla_{S_t}d_t(S_t),\qquad
+S_{t-1}=\widetilde S_{t-1}-a\,g_t.
+\]
+\begin{enumerate}
+\item A rede estima o ruído e fornece $\hat S_0(S_t)$.
+\item O amostrador calcula a proposta $\widetilde S_{t-1}$.
+\item Comparamos a medição prevista com $X$ e retropropagamos o resíduo até $S_t$.
+\end{enumerate}
+%\small Na convenção do código, $a$ multiplica o gradiente da norma do resíduo. No DPS padrão, usamos $a=0{,}4$.
+\end{frame}
+
+\begin{frame}{DDRM: incorporar a observação na transição}
+O DDRM usa a decomposição em valores singulares de $A$ para incorporar $X$ e $\sigma_N$ na amostragem (nas equações de transiçao da difusão). A atualização depende da informação disponível em cada componente \cite{ddrm}.
+\begin{itemize}
+\item Em $A=I$, todos os valores singulares são iguais a um.
+\item O amostrador compara o nível de ruído do próximo instante com o da observação.
+\item Usamos 20 passos uniformemente espaçados, $\eta=0{,}85$ e $\eta_B=1$.
+\end{itemize}
+\begin{block}{Custo da transição}
+DDRM usa previsões da rede. DPS também calcula o gradiente em relação à entrada da rede a cada passo.
+\end{block}
+\end{frame}
+
+\section{Otimização}
+%\begin{frame}{Wiener como solução de um problema quadrático}
+%Com prior gaussiano de média $\mu_S$ e covariância $R_{SS}$,
+%\[
+%J(S)=
+%\frac{\norm{AS-X}^2}{2\sigma_N^2}+
+%\frac12(S-\mu_S)^\top R_{SS}^{-1}(S-\mu_S).
+%\]
+%\[
+%\nabla J(S)=\frac{A^\top(AS-X)}{\sigma_N^2}
+%+R_{SS}^{-1}(S-\mu_S),
+%\quad
+%Q=\frac{A^\top A}{\sigma_N^2}+R_{SS}^{-1}.
+%\]
+%A condição $\nabla J=0$ produz um sistema linear. Sob esse modelo, a média e a moda posteriores coincidem com a solução de Wiener.
+%\end{frame}
+%
+%\begin{frame}{Para que comparar gradiente, CG e Newton?}
+%\begin{description}
+%\item[Gradiente] Atualiza $S^{(k+1)}=S^{(k)}-\eta_k\nabla J(S^{(k)})$. O passo e o condicionamento influenciam a velocidade de convergência.
+%\item[Gradiente conjugado] Resolve o sistema quadrático com direções conjugadas em relação a $Q$.
+%\item[Newton] Resolve $Qp=-\nabla J(S^{(k)})$. Para esta quadrática, uma resolução exata alcança o mínimo em uma iteração.
+%\end{description}
+%Com desfoque periódico e prior estacionário, a solução em frequência fornece a referência para verificar a convergência. Com operadores que acoplam frequências, resolver o sistema iterativamente pode ser útil.
+%\end{frame}
+
+%\begin{frame}{Experimento quadrático: quão perto chegamos da solução?}
+%\centering
+%\begin{tabular}{lrr}
+%\toprule Algoritmo & Iterações & Erro relativo final \\
+%\midrule
+%Gradiente com passo fixo & 4.000 & $3{,}46\times10^{-1}$ \\
+%Gradiente conjugado linear & 357 & $9{,}42\times10^{-7}$ \\
+%Gradiente conjugado com $M=Q$ & 1 & $2{,}35\times10^{-16}$ \\
+%\bottomrule
+%\end{tabular}
+%
+%\medskip
+%\small Um recorte com desfoque periódico, largura $1$ pixel e ruído de desvio $0{,}1$. O erro é medido em relação à solução fechada. O pré-condicionador exato $M=Q$ já usa a inversa da Hessiana; a medida de uma iteração depende do custo de resolver esse sistema.
+%\end{frame}
+
+\begin{frame}{Melhorando difusão com otimização: Consistência com a observação como restrição}
+Dada uma previsão $Z$, procuramos o sinal mais próximo dela dentro de uma restrição: um threshold (limite) de discrepância:
+\[
+\min_S \tfrac12\norm{S-Z}^2
+\quad\text{sujeito a}\quad
+\norm{A(S)-X}\leq r,\qquad r=\sigma_N\sqrt m .
+\]
+\begin{columns}[T]
+\column{.57\textwidth}
+Para $A=I$, a região viável é uma bola centrada em $X$. Se $Z$ está fora, andamos em direção a $X$ até a fronteira. O raio corresponde à energia esperada da medição ruidosa.
+\column{.4\textwidth}
+\centering
+\begin{tikzpicture}[scale=.85]
+\fill[oceano!12] (0,0) circle (1.05);
+\draw[oceano,thick] (0,0) circle (1.05);
+\draw[-{Stealth},ambar,thick] (2,1)--(.94,.47);
+\fill (0,0) circle (2pt) node[below left] {$X$};
+\fill (.94,.47) circle (2pt) node[above left] {$P(Z)$};
+\fill (2,1) circle (2pt) node[right] {$Z$};
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Melhorando difusão com otimização:: Projeção na bola e penalidade}
+Para $A=I$, a projeção é
+\[
+P(Z)=X+\min\left(1,\frac{r}{\norm{Z-X}}\right)(Z-X),
+\quad P(X)=X.
+\]
+Pela teoria de dualidade de Lagrange, esse problema restrito é equivalente a minimizar a versão penalizada:
+\[
+\tfrac12\norm{S-Z}^2+\tfrac{\lambda}{2}\norm{A(S)-X}^2.
+\]
+
+Com o multiplicador $\lambda$ adequado, a solução penalizada coincide com a solução restrita. Avaliamos a projeção com $r=\sigma_N\sqrt m$.
+\end{frame}
+
+\begin{frame}{Melhorando difusão com otimização: Como a projeção entra em cada passo?}
+\begin{block}{Projeção por passo}
+Aplicamos $P$ à previsão limpa $\hat S_0(S_t)$ e usamos essa previsão na próxima atualização.
+\end{block}
+No DPS, a projeção altera o termo da previsão limpa na média da proposta. O gradiente de medição é calculado com o resíduo original. No DDRM com $\eta_B=1$, a atualização de maior ruído pode usar a observação como média, mesmo quando a previsão limpa foi projetada.
+\end{frame}
+
+\begin{frame}{Um exemplo de DPS a 500 passos}
+\painel{exemplo_dps.png}
+
+\small Imagem \texttt{\IDExemploDPS}, $\sigma_N=25/255$. \ComentarioExemplo
+\end{frame}
+
+%\begin{frame}{Armijo: escolher a intensidade da correção}
+%Para $g_t=\nabla d_t(S_t)$, testamos
+%\[
+%d_t(S_t-a g_t)\leq d_t(S_t)-c_1a\norm{g_t}^2.
+%\]
+%Começamos em $a=0{,}4$, usamos $c_1=10^{-4}$ e reduzimos $a$ pela metade a cada rejeição, com até oito avaliações de teste. A condição verifica descida no mesmo instante $t$.
+%\begin{exampleblock}{Exemplo com $d(s)=s^2/2$ e $s=2$}
+%Com $c_1=0{,}1$, $a=2$ propõe $s'=-2$ e falha, pois $2>1{,}2$. Ao reduzir para $a=1$, $s'=0$ satisfaz $0\leq1{,}6$.
+%\end{exampleblock}
+%\end{frame}
+
+\section{Experimentos}
+\begin{frame}{Experimentos e Métricas de avaliação}
+\begin{itemize}
+\item Artigos originais usam 1000 imagens de validação do ImageNet. Por limitação de tempo, usamos 100 imagens para a comparação principal e 20 imagens para algumas comparações adicionais.
+\item Métrica PSNR (Peak Signal-to-Noise Ratio) em dB é $10\log_{10}(1/\mathrm{MSE})$ para referência com faixa unitária. Calcula o erro médio entre cada pixel. Quanto maior o valor, mais parecida a imagem está com a original.
+\item Métrica SSIM (Structural Similarity Index Measure) mede similaridade estrutural. Avalia três fatores: luminância (brilho), contraste e estrutura (bordas e texturas).
+
+\item Tempo de execução.
+\end{itemize}
+\end{frame}
+
+%\begin{frame}{Piloto de DPS: quantos passos?}
+%\begin{columns}[T]
+%\column{.43\textwidth}
+%\centering\small
+%\begin{tabular}{rrrr}
+%\toprule Passos & PSNR & SSIM & s/img \\
+%\midrule
+%\TabelaPassos
+%\bottomrule
+%\end{tabular}
+%
+%\medskip Duas imagens, $\sigma_N=25/255$ e $a=0{,}4$. A diferença entre 500 e 1.000 passos foi cerca de 1,29 dB neste piloto.
+%\column{.55\textwidth}
+%\includegraphics[width=\linewidth]{passos.png}
+%\end{columns}
+%\end{frame}
+
+%\begin{frame}{DDRM: comparação da projeção por passo em 1.000 imagens}
+%\centering
+%\begin{tabular}{lrr}
+%\toprule DDRM & PSNR médio (dB) & SSIM médio \\
+%\midrule
+%\TabelaDDRM
+%\bottomrule
+%\end{tabular}
+%
+%\medskip O ganho de PSNR da projeção por passo sobre o DDRM padrão foi \textbf{\GanhoDDRM{} dB}. O ganho médio é pequeno e os exemplos visuais ajudam a contextualizá-lo.
+%\end{frame}
+
+\begin{frame}{Comparação nas mesmas 100 imagens do ImageNet}
+\centering\small
+\begin{tabular}{lrrr}
+\toprule Método & PSNR médio (dB) & SSIM médio & s/img \\
+\midrule
+\TabelaComparativaPareada
+\bottomrule
+\end{tabular}
+
+\medskip Todos os métodos receberam a mesma observação com $\sigma_N=25/255$, em RGB $256\times256$. O DDRM usa 20 passos e o DPS usa 500. Os tempos são médias das respectivas execuções.
+\end{frame}
+
+\begin{frame}{DPS a 1.000 passos: as mesmas 20 imagens}
+\centering\small
+\begin{tabular}{lrrr}
+\toprule Método & PSNR médio (dB) & SSIM médio & s/img \\
+\midrule
+\TabelaPareadaMilSigmaCinquenta
+\bottomrule
+\end{tabular}
+
+\medskip Mesmas observações com $\sigma_N=50/255$. As duas variantes do DPS usam escala $0{,}4$ e 1.000 passos.
+
+\medskip A projeção por passo tem o maior PSNR. O DPS padrão tem o maior SSIM. Armijo e DDRM ficam pendentes para esta comparação.
+\end{frame}
+
+\begin{frame}{DDRM a 20 passos e DPS a 1.000 passos}
+\centering\small
+\begin{tabular}{lrrr}
+\toprule Método & PSNR médio (dB) & SSIM médio & s/img \\
+\midrule
+\TabelaPareadaDDRMVSDPSMil
+\bottomrule
+\end{tabular}
+
+\medskip As médias usam as mesmas \textbf{\NComparacaoMilDDRM{} imagens}, com ruído de $25/255$. O DPS padrão usa escala $0{,}4$. Neste subconjunto, o DDRM padrão ficou \DiferencaDDRMvsDPSMil{} dB acima do DPS padrão.
+\end{frame}
+
+\begin{frame}{Desfoque gaussiano e ruído: resultados parciais}
+\centering\small
+\begin{tabular}{lrrr}
+\toprule Método & PSNR médio (dB) & SSIM médio & s/img \\
+\midrule
+\TabelaDesfoqueParcial
+\bottomrule
+\end{tabular}
+
+\medskip \textbf{\NDesfoqueConcluido{} de \NDesfoquePlanejado{} imagens planejadas.} Desfoque gaussiano periódico de largura 2 pixels, ruído de $25/255$ e DPS com 1.000 passos e escala $0{,}4$.
+
+\end{frame}
+%
+%\begin{frame}{Por que o Wiener teve PSNR maior na rodada de 500 passos?}
+%\begin{itemize}
+%\item O Wiener é construído para reduzir o erro quadrático esperado, que também determina o PSNR. No caso $X=S+N$, seu ganho atenua as componentes em que há pouca evidência de sinal.
+%\item O DPS gera uma amostra aproximada guiada pela observação. Uma textura plausível pode diferir da imagem limpa e aumentar o erro por pixel. A escala $0{,}4$ e o cronograma de 500 passos também afetam a fidelidade.
+%\item Neste lote, o Wiener espectral ficou \DiferencaWienerDPS{} dB à frente do DPS padrão. A projeção recuperou \GanhoDPSProj{} dB em média. Essa comparação mede o resultado dessas configurações, sem isolar o efeito de cada parâmetro.
+%\end{itemize}
+%\end{frame}
+
+
+\begin{frame}{Exemplo}
+\painel[height=0.71\textheight]{comparacao_completa_tipico.png}
+
+\small Imagem \texttt{00000198}, com a mesma observação ruidosa do slide anterior.
+\end{frame}
+
+
+\begin{frame}{Exemplo}
+\painel[height=0.71\textheight]{comparacao_completa_projecao.png}
+
+\small Imagem \texttt{00000018}. O DPS projetado supera o Wiener espectral em PSNR, e o DDRM com projeção alcança o maior PSNR neste exemplo.
+\end{frame}
+
+\begin{frame}{Exemplo}
+\painel[height=0.71\textheight]{comparacao_completa_ddrm.png}
+
+\small Imagem \texttt{00000860}, escolhida pela diferença de PSNR próxima à mediana entre as duas variantes projetadas.
+\end{frame}
+
+\begin{frame}{Exemplo adicional: vantagem do Wiener sobre o DPS padrão}
+\painel[height=0.71\textheight]{comparacao_completa_wiener.png}
+
+\small Imagem \texttt{00000880}. O Wiener espectral alcança 27,05 dB e o DPS padrão, 20,19 dB.
+\end{frame}
+
+\begin{frame}{Exemplo adicional: maior ganho da projeção no DPS}
+\painel[height=0.71\textheight]{comparacao_completa_ganho_dps.png}
+
+\small Imagem \texttt{00002309}. A projeção a cada passo eleva o PSNR do DPS de 23,82 para 29,72 dB.
+\end{frame}
+
+
+\begin{frame}{Um exemplo de DDRM}
+\painel{exemplo_ddrm.png}
+
+\small A comparação mantém fixos a observação, a semente e os 20 passos. Cada painel mostra o PSNR em relação à imagem limpa.
+\end{frame}
+
+
+%\begin{frame}{DPS com mais ruído: $\sigma_N=50/255$}
+%\centering
+%\begin{tabular}{lrrr}
+%\toprule DPS & PSNR médio (dB) & SSIM médio & s/img \\
+%\midrule
+%\TabelaDPSRuidoAlto
+%\bottomrule
+%\end{tabular}
+%
+%\medskip Os dois métodos foram avaliados nas mesmas 100 imagens, com 500 passos e escala $0{,}4$.
+%
+%\medskip A projeção por passo melhorou o PSNR em \VitoriasRuidoAlto{} de 100 imagens. O ganho médio foi de \textbf{+\GanhoDPSRuidoAlto{} dB} em PSNR e \textbf{+\SSIMGanhoRuidoAlto{}} em SSIM.
+%
+%\smallskip\small A comparação com Armijo neste nível de ruído está pendente.
+%\end{frame}
+
+%\begin{frame}{DPS com $\sigma_N=50/255$: 500 versus 1.000 passos}
+%\centering
+%\begin{tabular}{r l r r r}
+%\toprule Passos & Variante & PSNR médio (dB) & SSIM médio & s/img \\
+%\midrule
+%\TabelaDPSRuidoAltoPassos
+%\bottomrule
+%\end{tabular}
+%
+%\medskip As médias usam as mesmas 20 imagens nas quatro condições, com escala $0{,}4$. Os resultados de 500 passos acima são desse subconjunto.
+%
+%\medskip Com 1.000 passos, a projeção aumentou o PSNR médio em \textbf{\GanhoProjMil{} dB} e reduziu o SSIM médio em \textbf{\SSIMProjMil{}}. O DPS padrão teve o maior SSIM.
+%\end{frame}
+
+%\begin{frame}{Como o número de passos aparece na imagem?}
+%\painel{exemplo_passos.png}
+%
+%\small Mesmo recorte, mesma observação e mesma semente nas três configurações do piloto.
+%\end{frame}
+
+%\begin{frame}{Exemplo de DPS: 500 passos, $\sigma_N=50/255$}
+%\painel{exemplo_dps_sigma50.png}
+%
+%\small Imagem \texttt{\IDExemploRuidoAlto}, escolhida pelo ganho de PSNR próximo à mediana do lote. As legendas mostram as métricas em relação à referência limpa.
+%\end{frame}
+%
+%\begin{frame}{Exemplo de DPS: 1.000 passos, $\sigma_N=50/255$}
+%\painel{exemplo_dps_sigma50_1000.png}
+%
+%\small Mesma imagem \texttt{\IDExemploRuidoAlto} e mesma observação ruidosa do slide anterior. As métricas são calculadas em relação à mesma referência limpa.
+%\end{frame}
+
+\begin{frame}{DDRM 20 vs. DPS 1.000: menor diferença de PSNR}
+\painel[height=0.75\textheight]{ddrm20_dps1000_menor.png}
+
+\small Imagem \texttt{\IDLoteMilMenor}. Com a mesma observação ($25/255$), a diferença entre os métodos padrão foi de \DiferencaLoteMilMenor{} dB.
+\end{frame}
+
+\begin{frame}{DDRM 20 vs. DPS 1.000: diferença mediana de PSNR}
+\painel[height=0.75\textheight]{ddrm20_dps1000_mediana.png}
+
+\small Imagem \texttt{\IDLoteMilMediana}. Com a mesma observação ($25/255$), a diferença entre os métodos padrão foi de \DiferencaLoteMilMediana{} dB.
+\end{frame}
+
+\begin{frame}{DDRM 20 vs. DPS 1.000: maior diferença de PSNR}
+\painel[height=0.75\textheight]{ddrm20_dps1000_maior.png}
+
+\small Imagem \texttt{\IDLoteMilMaior}. Com a mesma observação ($25/255$), a diferença entre os métodos padrão foi de \DiferencaLoteMilMaior{} dB.
+\end{frame}
+
+\begin{frame}{Desfoque gaussiano: exemplo 1 de 3}
+\painel{blur_piloto_1.png}
+
+\small Imagem \texttt{\IDDesfoquePrimeiro}. Ganho da projeção por passo sobre o DPS padrão de \GanhoDesfoquePrimeiro{} dB.
+\end{frame}
+
+\begin{frame}{Desfoque gaussiano: exemplo 2 de 3}
+\painel{blur_piloto_2.png}
+
+\small Imagem \texttt{\IDDesfoqueSegundo}. Ganho da projeção por passo sobre o DPS padrão de \GanhoDesfoqueSegundo{} dB.
+\end{frame}
+
+\begin{frame}{Desfoque gaussiano: exemplo 3 de 3}
+\painel{blur_piloto_3.png}
+
+\small Imagem \texttt{\IDDesfoqueTerceiro}. Ganho da projeção por passo sobre o DPS padrão de \GanhoDesfoqueTerceiro{} dB.
+\end{frame}
+
+\begin{frame}{Conclusões}
+\begin{itemize}
+\item Wiener fornece uma referência rápida para ruído aditivo e uma solução conhecida para estudar otimização quadrática.
+\item Nas mesmas 100 imagens com $25/255$, a projeção por passo acrescentou \DDRMProjecaoPareada{} dB ao DDRM e \GanhoDPSProj{} dB ao DPS.
+\item No DPS, o ganho médio da projeção foi de \GanhoDPSProj{} dB com $25/255$ e \GanhoDPSRuidoAlto{} dB com $50/255$.
+\item Nas \NDPS{} imagens do DPS, Armijo praticamente empatou em qualidade com o DPS padrão e levou \CustoRelArmijo{} vezes o tempo médio.
+\end{itemize}
+%\small Os lotes avaliados usam ruído gaussiano simulado. Desfoque e preenchimento entram como extensões do operador $A$.
+\end{frame}
+
+\appendix
+\section{Apêndice}
+%\begin{frame}{Apêndice: ortogonalidade e Wiener com várias observações}
+%Se $\mathbf X_c=\mathbf X-\boldsymbol\mu_X$ e $\mathbf S_c=\mathbf S-\boldsymbol\mu_S$, minimizamos $\E\norm{\mathbf S_c-W\mathbf X_c}^2$. Derivando em relação a $W$,
+%\[
+%\E[(\mathbf S_c-W\mathbf X_c)\mathbf X_c^\top]=0.
+%\]
+%Com $R_{SS}=\E[\mathbf S_c\mathbf S_c^\top]$, $A=I$ e ruído branco independente,
+%\[
+%W(R_{SS}+\sigma_N^2 I)=R_{SS},\qquad
+%W=R_{SS}(R_{SS}+\sigma_N^2I)^{-1}.
+%\]
+%A FFT diagonaliza $R_{SS}$ no modelo estacionário periódico. Cada elemento diagonal aplica o ganho espectral mostrado no corpo da apresentação.
+%\end{frame}
+
+%\begin{frame}{Apêndice: KKT da projeção}
+%Com a restrição $g(S)=\tfrac12(\norm{AS-X}^2-r^2)\leq0$,
+%\[
+%\nabla_S L=S-Z+\lambda A^\top(AS-X)=0,\qquad
+%\lambda\geq0,\quad g(S)\leq0,\quad \lambda\,g(S)=0.
+%\]
+%Para $A=I$ e restrição ativa,
+%\[
+%S-X=\frac{Z-X}{1+\lambda},\qquad
+%1+\lambda=\frac{\norm{Z-X}}{r}.
+%\]
+%Se $Z$ é viável, $\lambda=0$ e $S=Z$. Para $A$ geral, a solução para $\lambda$ fixado satisfaz
+%$(I+\lambda A^\top A)S=Z+\lambda A^\top X$.
+%\end{frame}
+
+%\begin{frame}{Apêndice: por que reduzir o passo em Armijo?}
+%Se $d$ é diferenciável e $g=\nabla d(s)$, então
+%\[
+%d(s-a g)=d(s)-a\norm{g}^2+o(a).
+%\]
+%Para $g\ne0$ e $0<c_1<1$, um passo positivo suficientemente pequeno satisfaz
+%\[
+%d(s-a g)\le d(s)-c_1a\norm{g}^2.
+%\]
+%No DPS, esse argumento descreve a função testada com o instante fixo. O estado estocástico que entra no passo seguinte depende também da proposta do amostrador. O critério local, por si só, não oferece garantia sobre PSNR ou SSIM da saída.
+%\end{frame}
+
+\begin{frame}{Referências}
+\footnotesize
+\begin{thebibliography}{9}
+\bibitem{wiener} N. Wiener. \emph{Extrapolation, Interpolation, and Smoothing of Stationary Time Series}. MIT Press, 1949.
+\bibitem{lee} J.-S. Lee. Digital Image Enhancement and Noise Filtering by Use of Local Statistics. IEEE TPAMI, 1980.
+\bibitem{sohl2015} J. Sohl-Dickstein, E. Weiss, N. Maheswaranathan e S. Ganguli. Deep Unsupervised Learning using Nonequilibrium Thermodynamics. ICML, 2015.
+\bibitem{ddpm} J. Ho, A. Jain e P. Abbeel. Denoising Diffusion Probabilistic Models. NeurIPS, 2020.
+\bibitem{ddrm} B. Kawar, M. Elad, S. Ermon e J. Song. Denoising Diffusion Restoration Models. NeurIPS, 2022.
+\bibitem{dps} H. Chung, J. Kim, M. T. McCann, M. L. Klasky e J. C. Ye. Diffusion Posterior Sampling for General Noisy Inverse Problems. ICLR, 2023.
+\end{thebibliography}
+\end{frame}
+\end{document}
