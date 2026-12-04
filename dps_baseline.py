@@ -227,7 +227,7 @@ def _armijo_update(state, mean, log_var, index, gradient, residual_norm,
 def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
                         scale=1.0, use_armijo=False, initial_scale=1.0,
                         contraction=0.5, sufficient_decrease=1e-4, max_trials=8,
-                        clip_denoised=True, progress=True):
+                        clip_denoised=True, progress=True, project_each_step=False):
     """Restore a noisy identity measurement using DPS.
 
     Both modes compute the gradient of the measurement residual through the
@@ -247,6 +247,7 @@ def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
     @param max_trials Maximum number of extra network evaluations per Armijo update.
     @param clip_denoised Whether to clip interim clean predictions to [-1, 1].
     @param progress Whether to display a progress bar.
+    @param project_each_step Project each clean prediction before forming the DDPM proposal.
     @return Tuple of the restored tensor in model units and a list of per-step
         diagnostics. With zero noise, returns a copy of the observation and an
         empty trace.
@@ -263,8 +264,11 @@ def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
         raise ValueError("scale must be nonnegative and finite.")
     if torch.is_inference_mode_enabled():
         raise RuntimeError("DPS requires input gradients; do not use torch.inference_mode().")
+    if use_armijo and project_each_step:
+        raise ValueError("Per-step projection is implemented for fixed-scale DPS.")
     if sigma_model == 0:
         return observed.detach().clone(), []
+    radius = sigma_model * np.sqrt(observed.numel())
 
     device = observed.device
     observed = observed.detach()
@@ -304,6 +308,14 @@ def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
                     max_trials=max_trials, clip_denoised=clip_denoised,
                 )
             else:
+                if project_each_step:
+                    # Preserve the DPS gradient and replace the clean term of the proposal.
+                    with torch.no_grad():
+                        difference = x_hat_0 - observed
+                        fraction = (radius / residual_norm.clamp_min(
+                            torch.finfo(residual_norm.dtype).tiny)).clamp_max(1)
+                        mean = mean + schedule["coef_clean"][index] * (fraction - 1) * difference
+                        diagnostics["projection_active"] = bool(residual_norm > radius)
                 x_t = _fixed_update(x_t, mean, log_var, index, gradient, scale) # original paper
 
             timestep = int(time.item())
@@ -326,7 +338,7 @@ def sample_dps_identity(observed, sigma_model, model, *, steps=1000, seed=123,
 def denoise_dps(observed, sigma, model, *, steps=1000, seed=123, scale=1.0,
                 use_armijo=False, initial_scale=1.0, contraction=0.5,
                 sufficient_decrease=1e-4, max_trials=8,
-                clip_denoised=True, progress=True):
+                clip_denoised=True, progress=True, project_each_step=False):
     """Restore one RGB256 NumPy observation using the selected DPS update.
 
     @param observed NumPy observation of shape (256, 256, 3) in image units.
@@ -342,6 +354,7 @@ def denoise_dps(observed, sigma, model, *, steps=1000, seed=123, scale=1.0,
     @param max_trials Maximum number of extra network evaluations per Armijo update.
     @param clip_denoised Whether to clip interim clean predictions to [-1, 1].
     @param progress Whether to display a progress bar.
+    @param project_each_step Project each clean prediction before forming the DDPM proposal.
     @return Tuple of the unclipped float64 RGB image and per-step diagnostics.
     """
     observed = np.asarray(observed, dtype=np.float32)
@@ -365,6 +378,7 @@ def denoise_dps(observed, sigma, model, *, steps=1000, seed=123, scale=1.0,
         max_trials=max_trials,
         clip_denoised=clip_denoised,
         progress=progress,
+        project_each_step=project_each_step,
     )
 
     # Map restored x_0 from [-1, 1] back to [0, 1]

@@ -16,7 +16,7 @@ CHECKPOINT = ROOT / "checkpoints" / "ddrm" / "256x256_diffusion_uncond.pt"
 
 repository = ROOT / "third_party" / "ddrm"
 if not (repository / "functions" / "denoising.py").exists():
-    raise FileNotFoundError("Run: .venv/bin/python scripts/setup_ddrm.py --download-model")
+    raise FileNotFoundError("Run: .venv/bin/python -m evaluation.setup_ddrm --download-model")
 if str(repository) not in sys.path:
     sys.path.insert(0, str(repository))
 from functions.denoising import efficient_generalized_steps
@@ -31,7 +31,7 @@ def load_pretrained_model(checkpoint=CHECKPOINT, device="cuda", use_fp16=None):
         raise RuntimeError("CUDA is unavailable. Enable the NVIDIA driver before running DDRM.")
 
     if not Path(checkpoint).is_file():
-        raise FileNotFoundError("Run: .venv/bin/python scripts/setup_ddrm.py --download-model")
+        raise FileNotFoundError("Run: .venv/bin/python -m evaluation.setup_ddrm --download-model")
     if use_fp16 is None:
         use_fp16 = device.type == "cuda"
 
