@@ -113,6 +113,27 @@ class BallProjection:
     residual_energy: float
 
 
+def project_identity_ball(estimate, observed, radius):
+    """Project an image onto the identity measurement discrepancy ball.
+
+    @param estimate Restoration to project.
+    @param observed Noisy observation at the center of the ball.
+    @param radius Nonnegative radius in the same intensity units as the images.
+    @return Tuple of the projected image and whether the projection moved it.
+    """
+    if not np.isfinite(radius) or radius < 0:
+        raise ValueError("radius must be nonnegative and finite.")
+    estimate = np.asarray(estimate, dtype=np.float64)
+    observed = np.asarray(observed, dtype=np.float64)
+    if estimate.shape != observed.shape:
+        raise ValueError("estimate and observed must have the same shape.")
+    residual = estimate - observed
+    norm = np.sqrt(np.sum(residual**2))
+    if norm <= radius:
+        return estimate, False
+    return observed + (radius / norm) * residual, True
+
+
 def discrepancy_ball_projection(reference, measurement, response, tau, *,
                                 relative_tolerance=1e-12, max_iterations=100):
     r"""Project z onto {x: ||Ax-y||^2 <= tau} using KKT and bisection.
