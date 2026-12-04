@@ -1,0 +1,106 @@
+\newcommand{\NDPS}{100}
+\newcommand{\GanhoDPSProj}{2,843}
+\newcommand{\VitoriasDPSProj}{100}
+\newcommand{\GanhoArmijo}{0,031}
+\newcommand{\CustoRelArmijo}{1,82}
+\newcommand{\GanhoDDRM}{0,068}
+\newcommand{\IDExemploDPS}{00000001}
+\newcommand{\ComentarioExemplo}{Neste caso, PSNR e SSIM favorecem variantes diferentes entre DPS padrão e DPS com projeção por passo.}
+\newcommand{\TabelaPassos}{
+100 & 23,85 & 0,611 & 28,4 \\
+500 & 27,84 & 0,713 & 140,1 \\
+1000 & 29,14 & 0,744 & 280,1 \\
+}
+\newcommand{\TabelaDDRM}{
+Padrão & 31,220 & 0,8819 \\
+Projeção por passo & 31,288 & 0,8841 \\
+}
+\newcommand{\TabelaDPS}{
+Padrão & 23,456 & 0,5896 & 140,6 \\
+Projeção por passo & 26,299 & 0,6936 & 140,4 \\
+Armijo & 23,486 & 0,5895 & 256,4 \\
+}
+\newcommand{\TabelaBases}{
+Observação & 20,17 & 0,396 \\
+Wiener local & 26,87 & 0,718 \\
+Wiener espectral & 27,00 & 0,698 \\
+DDRM padrão & 31,22 & 0,882 \\
+}
+
+\newcommand{\TabelaDPSRuidoAlto}{
+Padrão & 22,150 & 0,5351 & 137,9 \\
+Projeção por passo & 23,400 & 0,5558 & 126,9 \\
+}
+\newcommand{\GanhoDPSRuidoAlto}{1,250}
+\newcommand{\SSIMGanhoRuidoAlto}{0,0207}
+\newcommand{\VitoriasRuidoAlto}{99}
+\newcommand{\IDExemploRuidoAlto}{00000236}
+
+\newcommand{\TabelaDPSRuidoAltoPassos}{
+500 & Padrão & 22,684 & 0,5579 & 146,8 \\
+500 & Projeção por passo & 23,801 & 0,5616 & 127,0 \\
+1.000 & Padrão & 24,503 & 0,6313 & 267,3 \\
+1.000 & Projeção por passo & 24,780 & 0,6001 & 267,9 \\
+}
+\newcommand{\GanhoProjMil}{0,277}
+\newcommand{\SSIMProjMil}{0,0311}
+
+% Comparação conjunta nas mesmas 100 imagens
+\newcommand{\TabelaComparativaPareada}{
+Observação ruidosa & 20,173 & 0,4048 & -- \\
+Wiener local & 26,825 & 0,7194 & 0,003 \\
+Wiener espectral & 26,905 & 0,6989 & 0,005 \\
+DDRM padrão & 30,424 & 0,8665 & 2,6 \\
+DDRM + projeção por passo & 30,505 & 0,8697 & 3,0 \\
+DPS padrão & 23,456 & 0,5896 & 140,6 \\
+DPS + projeção por passo & 26,299 & 0,6936 & 140,4 \\
+DPS + Armijo & 23,486 & 0,5895 & 256,4 \\
+}
+\newcommand{\DiferencaWienerDPS}{3,449}
+\newcommand{\DDRMProjecaoPareada}{0,081}
+\newcommand{\IDWienerDPSTipico}{00000198}
+\newcommand{\IDWienerDPSProjecao}{00000018}
+\newcommand{\GanhoDPSExemplo}{3,94}
+
+\newcommand{\TabelaPareadaMilSigmaCinquenta}{
+Observação ruidosa & 14,154 & 0,1801 & -- \\
+Wiener local & 23,891 & 0,5409 & 0,003 \\
+Wiener espectral & 24,660 & 0,5589 & 0,005 \\
+DPS padrão & 24,503 & 0,6313 & 267,3 \\
+DPS + projeção por passo & 24,780 & 0,6001 & 267,9 \\
+}
+
+% Pareamento do DPS a 1.000 passos e DDRM a 20 passos
+\newcommand{\TabelaPareadaDDRMVSDPSMil}{
+Observação ruidosa & 20,175 & 0,3622 & -- \\
+Wiener local & 27,183 & 0,6943 & 0,003 \\
+Wiener espectral & 27,223 & 0,6654 & 0,005 \\
+DDRM padrão & 31,153 & 0,8672 & 2,5 \\
+DDRM + projeção por passo & 31,225 & 0,8702 & 2,8 \\
+DPS padrão & 26,317 & 0,6955 & 338,8 \\
+}
+\newcommand{\NComparacaoMilDDRM}{13}
+\newcommand{\DiferencaDDRMvsDPSMil}{4,836}
+\newcommand{\IDLoteMilMenor}{00000651}
+\newcommand{\DiferencaLoteMilMenor}{3,81}
+\newcommand{\IDLoteMilMediana}{00000293}
+\newcommand{\DiferencaLoteMilMediana}{4,61}
+\newcommand{\IDLoteMilMaior}{00000873}
+\newcommand{\DiferencaLoteMilMaior}{6,71}
+
+% Piloto parcial com desfoque gaussiano
+\newcommand{\TabelaDesfoqueParcial}{
+Observação degradada & 18,894 & 0,1757 & -- \\
+DPS padrão & 24,971 & 0,6804 & 259,6 \\
+DPS + projeção por passo & 25,969 & 0,6852 & 262,5 \\
+}
+\newcommand{\NDesfoqueConcluido}{3}
+\newcommand{\NDesfoquePlanejado}{5}
+\newcommand{\GanhoDesfoqueParcial}{0,999}
+\newcommand{\VitoriasDesfoque}{3}
+\newcommand{\IDDesfoquePrimeiro}{00000293}
+\newcommand{\GanhoDesfoquePrimeiro}{0,29}
+\newcommand{\IDDesfoqueSegundo}{00000236}
+\newcommand{\GanhoDesfoqueSegundo}{1,41}
+\newcommand{\IDDesfoqueTerceiro}{00002338}
+\newcommand{\GanhoDesfoqueTerceiro}{1,29}
