@@ -16,35 +16,89 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from data_preparation.prepare_imagenet_noisy import PreparedObservations, parse_sigma8
+from data_preparation.prepare_imagenet_val import DEFAULT_DATASET, IMAGE_NAME
+from denoising import image_metrics
+from evaluation.imagenet_reports import restoration_path
 from optimization_consistency import (
     discrepancy_ball_projection, kkt_diagnostics, penalized_correction,
     residual_energy,
 )
-from denoising import image_metrics
+
+
+def load_benchmark_case(output, dataset, observations, image, sigma8):
+    """Load a shared observation and both saved baseline estimates.
+
+    @param output Directory of the completed or partially completed benchmark.
+    @param dataset ImageNet dataset containing the split manifest.
+    @param observations Optional prepared observations directory.
+    @param image ImageNet JPEG filename.
+    @param sigma8 Noise standard deviation in 8-bit intensity units.
+    @return Case arrays, noise standard deviation in image units, and source metadata.
+    """
+    manifest = json.loads((output / "manifest.json").read_text())
+    if observations is None:
+        folder = "observations_reference" if manifest["protocol"] == "reference" else "observations"
+        observations = dataset / folder
+    prepared = PreparedObservations(observations, dataset, [sigma8])
+    if prepared.manifest_sha256 != manifest["observations_manifest_sha256"]:
+        raise ValueError("The prepared observations do not match the benchmark manifest.")
+    if sigma8 not in manifest["sigma_8bit"]:
+        raise ValueError(f"Noise level {sigma8}/255 was not used in this benchmark.")
+
+    arrays = {"clean": prepared.load(image), "observed": prepared.load(image, sigma8)}
+    for method in ("dps", "ddrm"):
+        path = restoration_path(output, method, image, sigma8)
+        arrays[method] = np.load(path, allow_pickle=False)
+    source = {
+        "source_benchmark": str(output.resolve()),
+        "source_image": image,
+        "observations_manifest_sha256": prepared.manifest_sha256,
+    }
+    return arrays, sigma8 / 255, source
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    input_source = parser.add_mutually_exclusive_group()
+    input_source.add_argument(
         "--arrays", type=Path,
         default=ROOT / "outputs" / "diffusion_comparison_rgb256" / "demo_arrays.npz")
+    input_source.add_argument("--benchmark", type=Path, help="Read a case from a benchmark output directory.")
     parser.add_argument(
         "--experiment", type=Path,
         default=ROOT / "outputs" / "diffusion_comparison_rgb256" / "experimento.json")
     parser.add_argument(
         "--output", type=Path,
         default=ROOT / "outputs" / "experiment_b_identity")
+    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument("--observations", type=Path)
+    parser.add_argument("--image", help="ImageNet JPEG filename for --benchmark.")
+    parser.add_argument("--sigma8", type=parse_sigma8, help="8-bit noise level for --benchmark.")
     args = parser.parse_args()
+    if args.benchmark:
+        if not args.image or not IMAGE_NAME.fullmatch(args.image) or args.sigma8 is None:
+            parser.error("--benchmark requires --image with an ImageNet JPEG filename and --sigma8.")
+        arrays, sigma, source_metadata = load_benchmark_case(
+            args.benchmark, args.dataset, args.observations, args.image, args.sigma8)
+    else:
+        if args.image or args.sigma8 is not None or args.observations:
+            parser.error("--image, --sigma8 and --observations require --benchmark.")
+        required = ("clean", "observed", "ddrm", "dps")
+        with np.load(args.arrays, allow_pickle=False) as saved:
+            missing = set(required) - set(saved.files)
+            if missing:
+                raise ValueError(f"Missing arrays: {sorted(missing)}")
+            arrays = {name: saved[name] for name in required}
+        experiment = json.loads(args.experiment.read_text())
+        sigma = experiment["sigma_8bit"] / 255
+        source_metadata = {
+            "source_arrays": str(args.arrays.resolve()),
+            "source_experiment": str(args.experiment.resolve()),
+        }
     args.output.mkdir(parents=True, exist_ok=True)
 
-    arrays = np.load(args.arrays)
-    required = {"clean", "observed", "ddrm", "dps"}
-    if not required.issubset(arrays.files):
-        raise ValueError(f"Missing arrays: {sorted(required - set(arrays.files))}")
-
     clean, observed = arrays["clean"], arrays["observed"]
-    experiment = json.loads(args.experiment.read_text())
-    sigma = experiment["sigma_8bit"] / 255
     response = np.ones(clean.shape[:2])
     degrees = clean.size
     expected_noise_energy = degrees * sigma**2
@@ -80,7 +134,7 @@ def main():
                 reference, observed, response, tau)
 
             register(source, "discrepancy ball", factor, projection.estimate, reference)
-            
+
             diagnostics = kkt_diagnostics(
                 reference, projection, observed, response, tau)
 
@@ -139,8 +193,7 @@ def main():
 
     manifest = {
         "status": "single-image Experiment B2; parameters not selected for a final benchmark",
-        "source_arrays": str(args.arrays.resolve()),
-        "source_experiment": str(args.experiment.resolve()),
+        **source_metadata,
         "operator": "identity",
         "sigma": sigma,
         "degrees_of_freedom": degrees,
