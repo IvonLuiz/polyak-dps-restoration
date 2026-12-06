@@ -136,19 +136,22 @@ def armijo_local_scale(state, observed, model, schedule, index, gradient,
 
 
 def _attention_forward(self, state):
-    """Use modern checkpointing, which supports frozen weights and autograd.grad."""
+    """Modern checkpointing, which supports frozen weights and autograd.grad."""
     return checkpoint(self._forward, state, use_reentrant=False)
 
 
 @contextmanager
 def frozen_model(model):
-    """Freeze weights temporarily while retaining gradients with respect to inputs."""
-    flags = [p.requires_grad for p in model.parameters()]
+    """Freeze the weights while keeping gradients with respect to the input.
+
+    The vendored U-Net's legacy attention checkpoint differentiates the (frozen) weights
+    and fails, so its forward is temporarily replaced.
+    """
+    # Save the state to restore it on exit, even if DPS raises.
+    flags = [parameter.requires_grad for parameter in model.parameters()]
     training = model.training
     patched = []
 
-    # The vendored U-Net's legacy attention checkpoint differentiates frozen
-    # parameters internally, which fails. Replace only its checkpoint wrapper.
     for module in model.modules():
         if type(module).__module__ == "guided_diffusion.unet" and type(module).__name__ == "AttentionBlock":
             patched.append((module, module.__dict__.get("forward")))

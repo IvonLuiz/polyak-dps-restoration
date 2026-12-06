@@ -1,4 +1,4 @@
-"""Evaluate local and spectral Wiener filters on ImageNet."""
+"""Local and spectral Wiener runners for the ImageNet benchmark."""
 
 import time
 
@@ -13,7 +13,7 @@ WINDOW_CANDIDATES = (3, 5, 7, 9)
 
 
 def streaming_prior(images, names):
-    """Fit the per-channel mean and centered spectrum with bounded memory.
+    """Fit the per-channel mean and centered power spectrum one image at a time.
 
     @param images Directory containing the ImageNet JPEGs.
     @param names Filenames selected for prior estimation.
@@ -33,16 +33,14 @@ def streaming_prior(images, names):
 
 
 class WienerRunner:
-    """Calibrate the local window and apply both Wiener filters."""
+    """Apply the local filter (window chosen on calibration images) and the spectral filter."""
 
-    parameter = "window"
     candidates = WINDOW_CANDIDATES
-    project = False
 
     def __init__(self, prior):
         self.prior = prior
 
-    def trial(self, observed, sigma, seed, window):
+    def trial(self, observed, sigma, window):
         return wiener_local(observed, sigma, window)
 
     def warmup(self, observed, sigma, seed, window):

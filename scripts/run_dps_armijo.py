@@ -35,7 +35,7 @@ def main():
         default=ROOT / "outputs" / "diffusion_comparison_rgb256" / "experimento.json")
     parser.add_argument(
         "--output", type=Path,
-        default=ROOT / "outputs" / "experiment_b_dps_armijo")
+        default=ROOT / "outputs" / "dps_armijo_pilot")
     args = parser.parse_args()
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for the pretrained RGB256 DPS comparison.")
@@ -76,7 +76,7 @@ def main():
         args.output / "arrays.npz", clean=clean, observed=observed, **restored)
     pd.DataFrame(records).to_csv(args.output / "metrics.csv", index=False)
     manifest = {
-        "status": "single-image B3 pilot; parameters are exploratory",
+        "status": "single-image DPS Armijo pilot; parameters are exploratory",
         "steps": args.steps, "seed": args.seed,
         "fixed_scale": args.fixed_scale,
         "armijo_initial_scale": args.armijo_initial_scale,

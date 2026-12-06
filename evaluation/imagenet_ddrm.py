@@ -1,4 +1,4 @@
-"""Evaluate DDRM on ImageNet."""
+"""DDRM runner for the ImageNet benchmark."""
 
 from evaluation.imagenet_measurement import Restoration, measure_cuda
 
@@ -9,10 +9,7 @@ DDRM_ETA_B = 1.0
 
 
 class DDRMRunner:
-    """Sample and measure the unconditional DDRM restoration."""
-
-    candidates = ()
-    project = True
+    """Sample DDRM and measure its time and GPU memory."""
 
     def __init__(self, model, torch):
         self.model = model
@@ -24,11 +21,11 @@ class DDRMRunner:
         return denoise_ddrm(observed, sigma, self.model, steps=DDRM_STEPS, seed=seed,
                             eta=DDRM_ETA, eta_b=DDRM_ETA_B)
 
-    def warmup(self, observed, sigma, seed, parameter):
+    def warmup(self, observed, sigma, seed, _parameter):
         self._sample(observed, sigma, seed)
         self.torch.cuda.synchronize()
 
-    def restore(self, observed, sigma, seed, parameter):
+    def restore(self, observed, sigma, seed, _parameter):
         estimate, seconds, memory = measure_cuda(
             self.torch, lambda: self._sample(observed, sigma, seed))
         yield "ddrm", Restoration(estimate, seconds, steps=DDRM_STEPS,

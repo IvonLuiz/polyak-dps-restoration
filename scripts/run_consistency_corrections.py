@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Experiment B2 on saved RGB256 diffusion restorations."""
+"""Apply measurement-consistency corrections (penalty, discrepancy ball) to saved diffusion restorations."""
 
 import argparse
 import json
@@ -37,10 +37,7 @@ def load_benchmark_case(output, dataset, observations, image, sigma8):
     @return Case arrays, noise standard deviation in image units, and source metadata.
     """
     manifest = json.loads((output / "manifest.json").read_text())
-    if observations is None:
-        folder = "observations_reference" if manifest["protocol"] == "reference" else "observations"
-        observations = dataset / folder
-    prepared = PreparedObservations(observations, dataset, [sigma8])
+    prepared = PreparedObservations(observations or dataset / "observations", dataset, [sigma8])
     if prepared.manifest_sha256 != manifest["observations_manifest_sha256"]:
         raise ValueError("The prepared observations do not match the benchmark manifest.")
     if sigma8 not in manifest["sigma_8bit"]:
@@ -70,7 +67,7 @@ def main():
         default=ROOT / "outputs" / "diffusion_comparison_rgb256" / "experimento.json")
     parser.add_argument(
         "--output", type=Path,
-        default=ROOT / "outputs" / "experiment_b_identity")
+        default=ROOT / "outputs" / "consistency_identity")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--observations", type=Path)
     parser.add_argument("--image", help="ImageNet JPEG filename for --benchmark.")
@@ -192,7 +189,7 @@ def main():
         plt.close(fig)
 
     manifest = {
-        "status": "single-image Experiment B2; parameters not selected for a final benchmark",
+        "status": "single-image consistency-correction study; parameters not selected for a final benchmark",
         **source_metadata,
         "operator": "identity",
         "sigma": sigma,
