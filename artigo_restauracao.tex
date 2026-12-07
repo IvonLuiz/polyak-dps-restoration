@@ -2,13 +2,13 @@
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage[brazilian]{babel}
-\usepackage{amsmath,amssymb,booktabs,url}
+\usepackage{amsmath,amssymb,booktabs,url,array,graphicx}
 \begin{document}
 \title{Restauração de imagens com filtro de Wiener e modelos de difusão: uma análise de estimação e otimização}
-\author{\IEEEauthorblockN{Nome do autor}\IEEEauthorblockA{Programa de Pós-Graduação\\Instituição\\Cidade, Brasil\\E-mail}}
+\author{\IEEEauthorblockN{Ivon}\IEEEauthorblockA{Programa de Pós-Graduação\\Instituição\\Cidade, Brasil\\E-mail}}
 \maketitle
 \begin{abstract}
-Este trabalho apresenta um estudo preliminar sobre a remoção de ruído em imagens com o filtro de Wiener e dois métodos baseados em modelos de difusão: Denoising Diffusion Restoration Models (DDRM) e Diffusion Posterior Sampling (DPS). Também investigamos a relação entre esses métodos e conceitos de otimização. Em um experimento quadrático, algoritmos iterativos buscam a solução de Wiener. Em outro, aplicamos correções que aproximam imagens restauradas da observação ruidosa. Os resultados iniciais mostram que uma aproximação excessiva à observação pode trazer o ruído de volta. A avaliação é exploratória e precisa ser ampliada.
+Este trabalho compara métodos de restauração de imagens sob o modelo $X=AS+N$ em cinco tarefas: remoção de ruído, desfoque gaussiano, desfoque de movimento e preenchimento de um quadrado e de pixels aleatórios. Os métodos são o filtro de Wiener, a variação total resolvida por ADMM e dois métodos baseados em modelos de difusão pré-treinados: Denoising Diffusion Restoration Models (DDRM) e Diffusion Posterior Sampling (DPS). Propomos escolher o passo do guiamento do DPS pelo passo de Polyak, com o nível do ruído como alvo, e analisamos por que ele precisa de um teto e, no desfoque gaussiano, de um alvo que dependa da etapa. Em 20 imagens de avaliação do ImageNet, com hiperparâmetros escolhidos em imagens de calibração, o DDRM teve o maior PSNR nos desfoques, e o DPS, o menor LPIPS nos preenchimentos. Na remoção de ruído, a estimativa de Tweedie do próprio modelo de difusão, com uma única avaliação da rede, teve o maior PSNR. O passo de Polyak melhorou o DPS no desfoque de movimento (+3,2~dB) e, com o alvo dependente da etapa, no gaussiano (+2,5~dB), mas não nas demais tarefas. A avaliação ainda é pequena e está sendo ampliada.
 \end{abstract}
 \begin{IEEEkeywords}remoção de ruído, filtro de Wiener, difusão, otimização, restauração de imagens.\end{IEEEkeywords}
 \section{Introdução}
@@ -16,26 +16,135 @@ Uma imagem obtida por uma câmera ou transmitida por um sistema pode conter ruí
 
 Começamos com imagens porque elas permitem visualizar tanto o ruído quanto os detalhes preservados. O objetivo de longo prazo é levar essas ideias para áudio e música. Até o momento, os experimentos apresentados aqui foram realizados apenas com imagens.
 
-Comparamos o filtro de Wiener com DDRM e DPS, que utilizam modelos de difusão pré-treinados \cite{ddrm,dps}. Também estudamos o papel da otimização ao resolver um problema associado a Wiener e ao ajustar a consistência de uma imagem restaurada com a observação.
+Comparamos o filtro de Wiener e a variação total resolvida por ADMM com DDRM e DPS, que utilizam modelos de difusão pré-treinados \cite{ddrm,dps}, na remoção de ruído, no desfoque e no preenchimento de regiões. Do lado da otimização, usamos o passo de Polyak para escolher a intensidade do guiamento do DPS e estudamos a consistência de uma imagem restaurada com a observação.
+
 \section{Formulação do problema}
-Usamos $S$ para a imagem de referência, $N$ para o ruído e $X$ para a imagem observada. No caso mais simples,
-\begin{equation}X=S+N.\label{eq:obs}\end{equation}
-Nos experimentos de remoção de ruído, adicionamos ruído gaussiano artificial à referência. Para estudar também o desfoque, usamos $X=AS+N$, em que $A$ representa a degradação conhecida.
+Sendo $S$ o sinal limpo de interesse, $A$ a degradação linear conhecida e $N$ o ruído, o sinal observado $X$ é
+\begin{equation}X = AS + N.\label{eq:obs}\end{equation}
+Tratamos cada imagem como um vetor de $\mathbb{R}^n$, com $n$ igual ao número de pixels vezes o número de canais e valores no intervalo $[0,1]$, e usamos $\|\cdot\|$ para a norma euclidiana. A observação tem $m$ valores medidos, e o ruído é gaussiano, de média zero e desvio padrão $\sigma_N$ em cada um deles; logo, $\mathbb{E}\|N\|^2=m\sigma_N^2$. Na remoção de ruído, $A=I$ e $m=n$. No desfoque, $A$ é uma convolução circular, caracterizada por sua resposta em frequência $a(\omega)$. No preenchimento de regiões (\emph{inpainting}), $A$ mantém os pixels observados e zera os demais, e $m$ conta apenas os valores observados. Nos experimentos de remoção de ruído, adicionamos ruído gaussiano artificial à referência.
+
 \subsection{Filtro de Wiener}
 O filtro de Wiener procura reduzir o erro quadrático médio entre o sinal desejado e a estimativa, usando informações estatísticas sobre o sinal e o ruído \cite{wiener}. Utilizamos duas versões: uma local, que estima estatísticas em pequenas regiões da imagem observada, e uma espectral, que utiliza estatísticas de imagens de treinamento.
 
-A versão espectral é uma referência linear de mínimo erro quadrático para as estatísticas adotadas. Se o modelo de sinal e ruído também for gaussiano, sua solução coincide com a média e a moda da distribuição posterior desse modelo. Essas hipóteses são aproximações para imagens naturais.
+Suponha que $S$ tenha média $\mu_S$ e covariância $R_{SS}$ e que o ruído seja independente de $S$, com covariância $\sigma_N^2I$. Entre as estimativas afins em $X$, a que minimiza $\mathbb{E}\|S-\widehat S\|^2$ é
+\begin{equation}
+\widehat S=\mu_S+R_{SS}A^\top\big(AR_{SS}A^\top+\sigma_N^2I\big)^{-1}(X-A\mu_S).
+\label{eq:wiener}
+\end{equation}
+A observação corrige a média do prior na proporção da sua confiabilidade: $AR_{SS}A^\top$ é a covariância do sinal medido, e $\sigma_N^2I$, a do ruído. A fórmula usa apenas a média e a covariância de $S$. Se sinal e ruído forem gaussianos, $\widehat S$ coincide com a média e a moda da distribuição posterior, isto é, com o minimizador de $\|AS-X\|^2/(2\sigma_N^2)+\frac{1}{2}(S-\mu_S)^\top R_{SS}^{-1}(S-\mu_S)$. Essas hipóteses são aproximações para imagens naturais.
+
+Na versão espectral, $\mu_S$ é a média de cada canal, e a covariância é estacionária, com fronteira periódica. Assim, $R_{SS}$ é diagonal na base de Fourier, com autovalores dados pelo espectro de potência $P_S(\omega)$, estimado pela média de $|\mathcal F(S-\mu_S)(\omega)|^2$ nas imagens de treinamento. Com a FFT ortonormal $\mathcal F$, o ruído branco tem potência $\sigma_N^2$ em todas as frequências. Quando $A$ é a identidade ou uma convolução circular, todas as matrizes de \eqref{eq:wiener} são diagonais na mesma base, e o filtro age frequência a frequência:
+\begin{gather}
+\widehat S=\mu_S+\mathcal F^{-1}\big[H\cdot\mathcal F(X-A\mu_S)\big],\nonumber\\
+H(\omega)=\frac{\overline{a(\omega)}\,P_S(\omega)}{|a(\omega)|^2P_S(\omega)+\sigma_N^2}.
+\label{eq:wiener-freq}
+\end{gather}
+Na remoção de ruído, $a(\omega)=1$ e $H=P_S/(P_S+\sigma_N^2)$: o ganho fica perto de 1 nas frequências em que o sinal domina, em geral as baixas, e perto de 0 naquelas em que o ruído domina. No desfoque, $H\approx1/a(\omega)$ onde $|a|^2P_S\gg\sigma_N^2$, e $H\approx0$ onde o desfoque deixou a frequência abaixo do ruído. Ao contrário do filtro inverso $1/a(\omega)$, o Wiener não amplifica o ruído nessas frequências. No inpainting, $A$ é diagonal nos pixels e $R_{SS}$, na frequência, sem base comum. Resolvemos, então, o sistema linear de \eqref{eq:wiener}, restrito aos pixels medidos, por gradiente conjugado, com um par de FFTs por iteração. Nos pixels ausentes, a estimativa é a previsão linear do prior a partir dos pixels medidos, o que produz preenchimentos suaves.
+
+A versão local, usada apenas na remoção de ruído, aplica \eqref{eq:wiener} a cada pixel $p$ isoladamente, com média $\mu_p$ e variância $v_p$ de $X$ estimadas em uma janela ao redor de $p$:
+\[
+\widehat S_p=\mu_p+\frac{\max(v_p-\sigma_N^2,\,0)}{v_p}\,(X_p-\mu_p).
+\]
+O numerador estima a variância do sinal. Em regiões planas, $v_p\approx\sigma_N^2$, e a saída é a média local; perto de bordas, $v_p\gg\sigma_N^2$, e o pixel é quase preservado. Como as estatísticas vêm da própria observação, esse filtro não é linear em $X$.
+
+\subsection{Alternating Direction Method of Multipliers (ADMM)}
+
+Um método clássico de restauração, sem aprendizado, combina a fidelidade à observação com a penalidade de variação total (TV) \cite{rof}. Em uma dimensão, com $D$ o operador de diferenças finitas, $(DS)_k=S_{k+1}-S_k$, o problema é descrito em \cite[Sec.~6.4.1]{admm}. Para imagens, $D$ calcula as diferenças horizontal e vertical de cada pixel e canal, com fronteira periódica, e a TV isotrópica soma a norma euclidiana desse par:
+\[
+\mathrm{TV}(S)=\|DS\|_{2,1}=\sum_{p}\sqrt{(D_hS)_p^2+(D_vS)_p^2},
+\]
+podemos então definir a restauração em um problema de otimização:
+\begin{equation}
+\min_S\ \frac{1}{2}\|AS-X\|^2+\lambda\,\mathrm{TV}(S),
+\label{eq:tv}
+\end{equation}
+O primeiro termo mantém a estimativa degradada, $AS$, próxima da observação; o segundo soma o valor absoluto das variações entre amostras vizinhas, e o peso $\lambda\ge0$ controla o equilíbrio entre os dois. %Uma penalidade quadrática $\|DS\|_2^2$ prefere distribuir uma variação em muitos passos pequenos e, por isso, borra as bordas. 
+
+%\[
+%\min_S \frac{1}{2}\|AS-X\|_2^2+
+%\lambda\|DS\|_1 ,
+%\]
+%um caso do lasso generalizado \cite[Sec.~6.4.1]{admm}; com $A=I$, é a remoção de ruído por TV. O primeiro termo mantém a estimativa degradada, $AS$, próxima da observação; o segundo soma o valor absoluto das variações entre amostras vizinhas, e o peso $\lambda\ge0$ controla o equilíbrio entre os dois. Uma penalidade quadrática $\|DS\|_2^2$ prefere distribuir uma variação em muitos passos pequenos e, por isso, borra as bordas. % A norma $\ell_1$ cobra o mesmo por uma borda abrupta e por uma rampa com a mesma variação total, e tende a zerar exatamente as diferenças pequenas. O resultado são regiões planas separadas por bordas nítidas.
+
+Apesar de ser convexo, tal minimização é difícil de resolver diretamente já que a TV não é diferenciável onde uma diferença se anula, e os dois termos acoplam os pixels de formas diferentes, $A$ pela convolução ou pela máscara e $D$ pelas vizinhanças.
+
+O ADMM, proposto nos anos 1970 \cite{glowinski,gabay} e apresentado de forma unificada por Boyd \emph{et al.} \cite{admm}, separa os termos com variáveis auxiliares $P=S$ e $Q=DS$, usando-as como restrições e busca resolver o problema equivalente
+\[
+\min_{S,P,Q}\ \frac{1}{2}\|AP-X\|^2+\lambda\|Q\|_{2,1}
+\quad\text{sujeito a}\quad P=S,\ Q=DS.
+\]
+Consequentemente, temos dois multiplicadores lagrangianos tradicionais $U_P$ e $U_Q$, porém o método utiliza de mudança de variável chamada dual escalada (scaled dual variables): $Y_P=\frac{U_P}{\rho}$ e $Y_Q=\frac{U_Q}{\rho}$. Isso produz o lagrangiano aumentado com penalidade $\rho>0$:
+\begin{equation}
+\begin{aligned}
+\mathcal L_\rho(S,P,Q,Y_P,Y_Q)
+={}&
+\frac12\|AP-X\|_2^2+\lambda\|Q\|_{2,1}\\
+&+\frac{\rho}{2}\|S-P+Y_P\|_2^2
+-\frac{\rho}{2}\|Y_P\|_2^2\\
+&+\frac{\rho}{2}\|DS-Q+Y_Q\|_2^2
+-\frac{\rho}{2}\|Y_Q\|_2^2.
+\end{aligned}
+\label{lagrangiano_aumentado_admm}
+\end{equation}
+
+%\begin{align}
+%\mathcal{L}_\rho(S,P,Q,Y_P,Y_Q)=&\frac{1}{2}\|AP-X\|^2+\lambda\|Q\|_{2,1}\nonumber\\
+%&+U_P^\top(S-P)
+%+\frac{\rho}{2}\|S-P\|_2^2\\
+%&+U_Q^\top(DS-Q)
+%+\frac{\rho}{2}\|DS-Q\|_2^2.
+%\end{align}
+
+%isso tudo com mudança de variável vira:
+
+O processo de minimização ocorre alternando em cada variável, atualizando as duais escaladas, que acumulam as violações das restrições. Minimizamos em relação a \(S\), \(P\) e \(Q\) respectivamente, mantendo os outros parâmetros fixos. Derivando a equação \ref{lagrangiano_aumentado_admm} e igualando a zero, obtemos as atualizações:
+\begin{align}
+S &\leftarrow (I+D^\top D)^{-1}\big[P-Y_P+D^\top(Q-Y_Q)\big],\\
+P &\leftarrow (A^\top A+\rho I)^{-1}\big[A^\top X+\rho\,(S+Y_P)\big],\\
+Q &\leftarrow \mathcal{T}_{\lambda/\rho}(DS+Y_Q),\\
+Y_P &\leftarrow Y_P+S-P,\qquad Y_Q\leftarrow Y_Q+DS-Q.
+\end{align}
+
+Cada atualização é simples. Com fronteira periódica, $D^\top D$ é diagonal no domínio da frequência, e a primeira é resolvida com a FFT. A segunda é diagonal na frequência quando $A$ é uma convolução circular e diagonal pixel a pixel quando $A$ é uma máscara. O termo que atualiza $Q$ é o operador proximal de $\|\cdot\|_{2,1}$, o limiar suave em grupo. Para cada pixel \(p\), seja \(v_p\) o vetor que contém as diferenças horizontal e vertical:
+\[
+v_p=
+\begin{bmatrix}
+(D_hS)_p+(Y_{Q,h})_p\\
+(D_vS)_p+(Y_{Q,v})_p
+\end{bmatrix}.
+\]
+Então:
+\[
+\mathcal T_\kappa(v_p)=
+\begin{cases}
+\left(1-\dfrac{{\lambda/\rho}}{\|v_p\|_2}\right)v_p,
+& \|v_p\|_2>\kappa,\\[6pt]
+0,&\|v_p\|_2\leq\kappa.
+\end{cases}
+\]
+
+A regularização TV produz regiões produz regiões planas e preserva mudanças mais significativas, uma vez que se diferenças entre pixels forem pequenas o suficiente, o operador zera o par de diferenças. Isso favorece regiões constantes na imagem reconstruída.
+
+%A terceira é o operador proximal de $\|\cdot\|_{2,1}$, o limiar suave em grupo
+%\[
+%\mathcal{T}_{\kappa}(v)=\max\!\Big(1-\frac{\kappa}{\|v\|},\,0\Big)\,v,
+%\]
+%aplicado ao par de diferenças de cada pixel: os pares com norma menor que $\lambda/\rho$ tornam-se exatamente zero, o que produz as regiões planas.
+
+Os resíduos primal e dual medem quanto as restrições ainda falham e quanto $(P,Q)$ ainda se move entre iterações. Iteramos até que ambos fiquem abaixo de tolerâncias absolutas e relativas \cite[Sec.~3.3]{admm}. Na primeira metade das iterações, ajustamos $\rho$ por balanceamento de resíduos \cite[Sec.~3.4.1]{admm}: aumentamos $\rho$ quando as restrições demoram a ser satisfeitas e o reduzimos quando as variáveis ainda oscilam. Como o método roda até convergir, o resultado é o minimizador de \eqref{eq:tv}, que, quando é único, não depende de $\rho$. Por fim, $\lambda$ é escolhido com base em imagens de calibração.
+
+Assim, ADMM pode ser usado tanto na remoção de ruído de sinais e em outros problemas de estimação \cite{wahlberg} quanto na restauração de imagens, inclusive na forma do método \emph{split Bregman} \cite{goldstein} e com divisão de variáveis na deconvolução \cite{salsa}. 
 
 \subsection{Modelos de difusão}
-Modelos de difusão aprendem a remover ruído em uma sequência de etapas para gerar imagens \cite{ddpm}. Essa capacidade também permite usar o modelo pré-treinado em tarefas de restauração, como a remoção de ruído \cite{ddrm,dps}.
+Modelos de difusão têm se tornado populares pela capacidade de gerar imagens, áudio e outros sinais \cite{ddpm}. Como aprendem a remover ruído de um sinal ao longo de uma sequência de etapas, também podem servir de conhecimento prévio em problemas de restauração, como remoção de ruído, desfoque e preenchimento de regiões \cite{ddrm,dps,pigdm}.
 
-Durante o treinamento, uma amostra de dado limpo $S_0$ sofre adição crescente de ruído. Em uma etapa $t$, podemos representar a imagem ruidosa por
+Durante o treinamento, uma amostra limpa $S_0$ recebe ruído crescente. Na etapa $t\in\{0,\dots,T-1\}$ (no modelo usado, $T=1000$), a imagem ruidosa é
 \begin{equation}
 S_t=\sqrt{\bar{\alpha}_t}\,S_0+
 \sqrt{1-\bar{\alpha}_t}\,\epsilon,
 \label{eq:forward}
 \end{equation}
-sendo o valor $\bar{\alpha}_t$ responsável por controlar a proporção entre a amostra original $S_0$ e o ruído ruído gaussiano $\epsilon$ com média zero e variância unitária. O $S_t$ é um estado intermediário do processo de difusão.
+em que $\bar{\alpha}_t\in(0,1)$ decresce com $t$ e controla a proporção entre a amostra $S_0$ e o ruído gaussiano $\epsilon$, de média zero e covariância identidade. O $S_t$ é um estado intermediário do processo de difusão.
 
 A rede é treinada para prever o ruído adicionado. Chamando essa previsão de $\epsilon_\theta(S_t,t)$, uma função de treinamento usual é
 \begin{equation}
@@ -51,46 +160,90 @@ Uma estimativa provisória da imagem limpa pode ser obtida rearranjando a Equaç
 \epsilon_\theta(S_t,t)}{\sqrt{\bar{\alpha}_t}}.
 \label{eq:pred}
 \end{equation}
+Essa estimativa não é apenas um rearranjo. Pela fórmula de Tweedie \cite{tweedie}, a média condicional da imagem limpa dado o estado é
+\[
+\mathbb{E}[S_0\mid S_t]=\frac{S_t+(1-\bar\alpha_t)\,\nabla\log p_t(S_t)}{\sqrt{\bar\alpha_t}},
+\]
+em que $p_t$ é a densidade dos estados na etapa $t$. A rede treinada aproxima $\nabla\log p_t(S_t)\approx-\epsilon_\theta(S_t,t)/\sqrt{1-\bar\alpha_t}$, e a substituição dá exatamente a Equação~\eqref{eq:pred}. Assim, $\widetilde S_0(S_t)$ aproxima a estimativa de mínimo erro quadrático de $S_0$ dado $S_t$. No início da trajetória, quando $S_t$ é quase só ruído, ela é uma imagem média e borrada; perto de $t=0$, aproxima-se da própria amostra.
 
-Especificamente para a tarefa de remoção de ruído de uma imagem, autores se basearam na idea da difusão e propuseram maneiras de alcançar boa performance sem alucinar durante o processo interativo da rede. O DDRM combina um modelo pré-treinado com uma descrição conhecida da degradação e da intensidade do ruído \cite{ddrm}. O DPS também usa a imagem observada para orientar a restauração, mas acrescenta uma correção baseada no gradiente do erro de medição em cada etapa \cite{dps}.
+Para gerar uma imagem sem observação, parte-se de ruído puro em $t=T-1$ e, a cada etapa, sorteia-se $S_{t-1}$ de uma gaussiana cuja média combina $S_t$ e $\widetilde S_0(S_t)$, o passo ancestral do DDPM \cite{ddpm}. Os dois métodos a seguir modificam esse processo para que a amostra final também seja compatível com a observação $X$. Ambos trabalham na escala da rede, $[-1,1]$, obtida por $2S-1$; por isso, o desvio padrão do ruído também é multiplicado por dois.
 
-No DDRM, a degradação linear $A$ é analisada por decomposição em valores singulares, que identifica quais componentes da imagem são observadas e com que intensidade. No experimento de remoção de ruído, $A$ é a identidade: todos os componentes são observados, embora estejam ruidosos.
+\subsubsection{Denoising Diffusion Restoration Models (DDRM)}
 
-Já no DPS, compara-se a observação $X$ com o resultado que seria obtido ao aplicar $A$ à previsão limpa da Equação~\eqref{eq:pred}. Foi utilizado a medida de diferença como a norma do resíduo:
+Combina um modelo pré-treinado com a degradação $A$ e o nível de ruído $\sigma_N$ conhecidos, sem novo treinamento \cite{ddrm}. A ideia é escrever o problema numa base em que $A$ age separadamente sobre cada componente. Pela decomposição em valores singulares $A=U\Sigma V^\top$, com valores singulares $s_i\ge0$, e nas coordenadas $\bar S=V^\top S$ e $\bar X=\Sigma^{\dagger}U^\top X$, a observação \eqref{eq:obs} se separa em
+\[
+\bar X_i=\bar S_i+\frac{\sigma_N}{s_i}\,z_i,\qquad s_i>0,
+\]
+com $z_i$ gaussiano padrão. Cada componente com $s_i>0$ é uma observação ruidosa de $\bar S_i$, com desvio padrão efetivo $r_i=\sigma_N/s_i$, e as componentes com $s_i=0$ não são observadas. Na remoção de ruído, $U=V=I$ e $s_i=1$. Na convolução circular, $U$ e $V$ são a transformada de Fourier e $s_i=|a(\omega)|$. Na máscara, $s_i=1$ nos pixels observados e $0$ nos demais.
+
+O DDRM descreve cada estado reescalado como $S_t/\sqrt{\bar\alpha_t}=S_0+\sigma_t\,\epsilon$, com $\sigma_t=\sqrt{1-\bar\alpha_t}/\sqrt{\bar\alpha_t}$, e compara, componente a componente, esse nível de ruído com o da observação. Na passagem para a etapa seguinte, de nível $\sigma'$, cada componente $i$ do novo estado reescalado, na base $V$, é sorteada conforme três casos:
 \begin{equation}
-d_t(S_t)=\|X-A\widetilde{S}_0(S_t)\|_2.
+\bar S'_i=
+\begin{cases}
+\widetilde S_{0,i}+\sqrt{1-\eta^2}\,\sigma'\,\bar\epsilon_i+\eta\,\sigma' z_i, & s_i=0,\\[3pt]
+\widetilde S_{0,i}+\sqrt{1-\eta^2}\,\sigma'\,\dfrac{\bar X_i-\widetilde S_{0,i}}{r_i}+\eta\,\sigma' z_i, & \sigma'<r_i,\\[8pt]
+(1-\eta_b)\widetilde S_{0,i}+\eta_b\bar X_i+\sqrt{\sigma'^2-\eta_b^2r_i^2}\,z_i, & \sigma'\ge r_i,
+\end{cases}
+\label{eq:ddrm}
+\end{equation}
+em que $\widetilde S_{0,i}$ e $\bar\epsilon_i$ são as componentes de $\widetilde S_0(S_t)$ e de $\epsilon_\theta(S_t,t)$ na base $V$, e $z_i$ é ruído gaussiano padrão. As componentes não observadas seguem apenas o modelo, com uma fração $\eta$ de ruído novo. Quando a observação é mais ruidosa que o estado ($\sigma'<r_i$), ela entra só como uma direção, com peso proporcional ao nível de ruído da etapa. Quando o estado é mais ruidoso que a observação, a componente é puxada para $\bar X_i$; com $\eta_b=1$, ela é substituída pela própria observação e recebe apenas o ruído que falta para atingir o nível $\sigma'$. Assim, nas primeiras etapas o estado fica ancorado na observação, componente a componente.
+
+A estrutura lembra a do filtro de Wiener: em cada componente, a observação recebe peso conforme sua confiabilidade, e as componentes que $A$ não mede ficam a cargo do conhecimento prévio, aqui o modelo de difusão em vez de uma covariância gaussiana. Usamos 20 etapas, $\eta=0{,}85$ e $\eta_b=1$, como no artigo original. O custo é de uma avaliação da rede por etapa, sem gradientes. A limitação é exigir a SVD de $A$: para a convolução circular e para a máscara ela é exata e barata, mas para degradações gerais pode ser inviável.
+
+\subsubsection{Diffusion Posterior Sampling (DPS)}
+O DPS parte da regra de Bayes aplicada a cada estado \cite{dps}:
+\[
+\nabla_{S_t}\log p(S_t\mid X)=\nabla_{S_t}\log p_t(S_t)+\nabla_{S_t}\log p(X\mid S_t).
+\]
+O primeiro termo é dado pela rede. O segundo é a dificuldade: $X$ depende diretamente de $S_0$, não de $S_t$, e a verossimilhança $p(X\mid S_t)=\int p(X\mid S_0)\,p(S_0\mid S_t)\,dS_0$ não tem forma fechada. O DPS substitui $S_0$ pela estimativa de Tweedie, $p(X\mid S_t)\approx p\big(X\mid S_0=\widetilde S_0(S_t)\big)$, que é gaussiana pelo modelo \eqref{eq:obs}:
+\[
+\nabla_{S_t}\log p(X\mid S_t)\approx-\frac{1}{2\sigma_N^2}\,\nabla_{S_t}\big\|X-A\widetilde S_0(S_t)\big\|^2 .
+\]
+Na prática, a escala teórica $1/(2\sigma_N^2)$ é instável, e o artigo usa um passo inversamente proporcional ao resíduo, com uma constante $\zeta'$ ajustada por tarefa. Como $\nabla\|r\|^2=2\|r\|\,\nabla\|r\|$, isso equivale a um múltiplo fixo do gradiente da norma do resíduo, sem quadrado, que é a forma da implementação oficial e a que adotamos:
+\begin{equation}
+d_t(S_t)=\|X-A\widetilde{S}_0(S_t)\|.
 \label{eq:dps-residuo}
 \end{equation}
-O gradiente de $d_t$ em relação a $S_t$ atravessa a rede. Ele orienta a correção do próximo estado, enquanto os pesos da rede permanecem fixos. O código trabalha na escala da rede, obtida por $X_{\mathrm{modelo}}=2X-1$; por isso, o desvio padrão do ruído também é multiplicado por dois.
+Cada etapa tem duas partes. Primeiro, o passo ancestral do DDPM gera uma proposta $S'_{t-1}$ a partir de $S_t$, sem olhar a observação. Depois, a proposta é corrigida pelo gradiente do resíduo:
+\begin{equation}
+S_{t-1}=S'_{t-1}-\zeta'\,g_t,\qquad g_t=\nabla_{S_t}d_t(S_t).
+\label{eq:dps}
+\end{equation}
+O gradiente $g_t$ atravessa a rede, pois $\widetilde S_0$ depende de $S_t$ por meio de $\epsilon_\theta$, enquanto os pesos permanecem fixos. Por isso, cada etapa custa uma avaliação e uma retropropagação da rede, e o DPS usa centenas de etapas (500 no resultado preliminar da Tabela~\ref{tab:resultado} e 1000 no piloto da Seção~\ref{sec:passo}), contra 20 avaliações sem gradiente no DDRM. Em troca, o DPS precisa apenas aplicar $A$ e seu adjunto, sem SVD, e se estende a degradações não lineares. Chamamos de $\zeta^\star$ o valor de $\zeta'$ escolhido nas imagens de calibração.
 
-Uma saída de DDRM ou DPS é uma amostra obtida por um procedimento aproximado. Ela não é automaticamente igual à estimativa de Wiener, à média posterior ou à solução de máximo a posteriori.
-
+\section{}
 
 \section{Otimização nos experimentos}
-\subsection{Wiener como problema quadrático}
-Sob um modelo gaussiano, a versão espectral de Wiener pode ser obtida minimizando uma função que combina dois objetivos: manter a estimativa próxima da observação e favorecer sinais compatíveis com as estatísticas adotadas:
-\begin{equation}
-J(S)=\frac{\|AS-X\|^2}{2\sigma_N^2}
-+\frac{1}{2}(S-\mu_S)^\top R_{SS}^{-1}(S-\mu_S),
-\end{equation}
-em que $\sigma_N$ é o desvio padrão do ruído, $\mu_S$ é a média adotada e $R_{SS}$ descreve a covariância do sinal. O primeiro termo mede a diferença em relação à observação; o segundo expressa o conhecimento prévio sobre o sinal.
-
-O gradiente indica como a função varia quando a imagem estimada muda. Na descida de gradiente, atualizamos a estimativa na direção oposta:
-\begin{equation}
-S^{(k+1)}=S^{(k)}-\eta_k\nabla J(S^{(k)}),
-\label{eq:gd}
-\end{equation}
-em que $k$ é a iteração e $\eta_k$ é o tamanho do passo. Um passo inadequado pode tornar a convergência lenta ou instável. O gradiente conjugado também usa gradientes, mas escolhe direções combinando informações de iterações anteriores. Newton usa, além do gradiente, a Hessiana, que descreve a curvatura da função. Neste problema quadrático, a Hessiana é constante e, se o sistema de Newton for resolvido exatamente, o mínimo é obtido em um passo.
-
-O número de condição compara a maior e a menor curvatura da função. Uma diferença grande entre elas pode tornar a descida de gradiente lenta. O gradiente conjugado pode precisar de menos iterações, mas o custo de cada método deve ser medido: uma iteração não tem necessariamente o mesmo custo em todos eles.
-
-Para o modelo e as condições de contorno usados, a solução pode ser calculada diretamente em frequência. Também resolvemos o problema com descida de gradiente, gradiente conjugado e Newton em pequenos recortes. Quando convergem para o mesmo mínimo, esses algoritmos reproduzem a solução quadrática. A comparação permite estudar convergência e custo quando já conhecemos a solução. No experimento com desfoque, a média é estimada a partir da observação.
-
-Investigamos ainda a parada antecipada de um algoritmo sem o termo de conhecimento prévio. A melhor iteração foi identificada consultando a imagem limpa. Essa escolha serve apenas para análise, pois a referência normalmente não está disponível em uma aplicação real.
+%\subsection{Wiener como problema quadrático}
+%\label{sec:quadratico}
+%Sob um modelo gaussiano, a versão espectral de Wiener pode ser obtida minimizando uma função que combina dois objetivos: manter a estimativa degradada, $AS$, próxima da observação e favorecer sinais compatíveis com as estatísticas adotadas:
+%\begin{equation}
+%J(S)=\frac{\|AS-X\|^2}{2\sigma_N^2}
+%+\frac{1}{2}(S-\mu_S)^\top R_{SS}^{-1}(S-\mu_S),
+%\end{equation}
+%em que $\sigma_N$ é o desvio padrão do ruído, $\mu_S$ é a média adotada e $R_{SS}$ descreve a covariância do sinal. O primeiro termo mede a diferença entre $AS$ e a observação; o segundo expressa o conhecimento prévio sobre o sinal. Pelas condições de otimalidade, o minimizador de $J$ é a solução de Wiener \eqref{eq:wiener}.
+%
+%O gradiente,
+%\[
+%\nabla J(S)=\frac{1}{\sigma_N^2}A^\top(AS-X)+R_{SS}^{-1}(S-\mu_S),
+%\]
+%indica como a função varia quando a imagem estimada muda. Na descida de gradiente, atualizamos a estimativa na direção oposta:
+%\begin{equation}
+%S^{(k+1)}=S^{(k)}-a_k\nabla J(S^{(k)}),
+%\label{eq:gd}
+%\end{equation}
+%em que $k$ é a iteração e $a_k$ é o tamanho do passo. Um passo inadequado pode tornar a convergência lenta ou instável. O gradiente conjugado também usa gradientes, mas escolhe direções combinando informações de iterações anteriores. Newton usa, além do gradiente, a Hessiana, que descreve a curvatura da função. Neste problema quadrático, a Hessiana é constante, $\nabla^2J=A^\top A/\sigma_N^2+R_{SS}^{-1}$, e, se o sistema de Newton for resolvido exatamente, o mínimo é obtido em um passo.
+%
+%O número de condição compara a maior e a menor curvatura da função, isto é, o maior e o menor autovalor de $\nabla^2J$. Com $A$ uma convolução circular e o prior estacionário, esses autovalores são $|a(\omega)|^2/\sigma_N^2+1/P_S(\omega)$, um por frequência: o desfoque reduz a curvatura nas frequências que atenua. Uma diferença grande entre a maior e a menor curvatura pode tornar a descida de gradiente lenta. O gradiente conjugado pode precisar de menos iterações, mas o custo de cada método deve ser medido: uma iteração não tem necessariamente o mesmo custo em todos eles.
+%
+%Para o modelo e as condições de contorno usados, a solução pode ser calculada diretamente em frequência, pela Equação~\eqref{eq:wiener-freq}. Também resolvemos o problema com descida de gradiente, gradiente conjugado e Newton em pequenos recortes. Quando convergem para o mesmo mínimo, esses algoritmos reproduzem a solução quadrática. A comparação permite estudar convergência e custo quando já conhecemos a solução. No experimento com desfoque, a média é estimada a partir da observação.
+%
+%Investigamos ainda a parada antecipada de um algoritmo sem o termo de conhecimento prévio. A melhor iteração foi identificada consultando a imagem limpa. Essa escolha serve apenas para análise, pois a referência normalmente não está disponível em uma aplicação real.
 
 
 \subsection{Consistência com a observação}
-A saída do DDRM ou DPS pode ser verificada sua compatibilidade com a observação. Esse trabalho propõe procurar uma imagem próxima da saída gerada, mas cuja diferença em relação à medição não ultrapasse um limite. Esse limite pode ser escolhido a partir da energia esperada do ruído.
+\label{sec:consistencia}
+A saída do DDRM ou do DPS pode ser verificada quanto à compatibilidade com a observação. Este trabalho propõe procurar uma imagem próxima da saída gerada, mas cuja diferença em relação à medição não ultrapasse um limite, escolhido a partir da energia esperada do ruído.
 
 Chamando a saída gerada de $Z$, essa correção pode ser escrita como
 \begin{equation}
@@ -99,41 +252,153 @@ Chamando a saída gerada de $Z$, essa correção pode ser escrita como
 \|AS-X\|^2\leq\tau.
 \label{eq:bola}
 \end{equation}
-O objetivo mantém a solução próxima de $Z$; a restrição exige que ela seja compatível com a observação. Usamos $\tau=c\,m\sigma_N^2$, em que $m$ é o número de valores observados e $c$ controla a tolerância. Com $c=1$, o limite corresponde à energia esperada do ruído, não necessariamente à energia exata de cada realização.
+O objetivo mantém a solução próxima de $Z$; a restrição exige que ela seja compatível com a observação. Usamos $\tau=c\,m\sigma_N^2$, em que $c$ controla a tolerância. Com $c=1$, o limite corresponde à energia esperada do ruído, não necessariamente à energia exata de cada realização. Equivalentemente, a restrição é $\|AS-X\|\le\sqrt{c}\,\delta$, com
+\begin{equation}
+\delta=\sigma_N\sqrt{m},
+\label{eq:delta}
+\end{equation}
+o nível de ruído do princípio da discrepância de Morozov \cite{morozov}: uma estimativa compatível com o modelo \eqref{eq:obs} deve deixar um resíduo dessa ordem, e não muito menor.
 
 Outra forma é usar uma penalidade:
 \begin{equation}
 \min_S \frac{1}{2}\|S-Z\|^2+
-\frac{\lambda}{2}\|AS-X\|^2.
+\frac{\beta}{2}\|AS-X\|^2.
 \label{eq:penalidade}
 \end{equation}
-O parâmetro $\lambda$ controla a importância da fidelidade à observação. No experimento, verificamos numericamente que a solução restrita coincide com a penalizada quando $\lambda$ é o multiplicador apropriado para aquela restrição. Se a imagem gerada já satisfaz a restrição, a projeção não a altera.
+O parâmetro $\beta$ controla a importância da fidelidade à observação. No experimento, verificamos numericamente que a solução restrita coincide com a penalizada quando $\beta$ é o multiplicador apropriado para aquela restrição. Se a imagem gerada já satisfaz a restrição, a projeção não a altera.
 
-Aproximar a restauração da observação pode recuperar informação útil, mas uma aproximação excessiva também pode trazer ruído de volta. No caso da Equação~\eqref{eq:obs}, exigir igualdade exata com a observação equivale a devolver a própria imagem ruidosa.
+Quando $A$ representa uma convolução circular, o problema \eqref{eq:penalidade} pode ser resolvido diretamente no domínio da frequência (via Transformada Discreta de Fourier):
+\begin{equation}
+\hat{S}(\omega) = \frac{\hat{Z}(\omega) + \beta\,\overline{a(\omega)}\,\hat{X}(\omega)}{1 + \beta\,|a(\omega)|^2},
+\label{eq:sol_fourier}
+\end{equation}
+em que $\hat{S}(\omega)$, $\hat{Z}(\omega)$ e $\hat{X}(\omega)$ são os coeficientes espectrais das respectivas imagens, e $a(\omega)$ é a resposta em frequência do operador $A$ (com $a(\omega)=1$ no caso de remoção pura de ruído, $A=I$). A equação atua como uma média ponderada frequência a frequência: onde a medição é confiável, o termo $\hat{X}(\omega)$ ganha peso; onde $a(\omega)=0$, preserva-se a estimativa $\hat{Z}(\omega)$ gerada pela rede.
 
-Também foi implementado uma variante experimental do DPS que utiliza a regra de Armijo para escolher a intensidade de uma correção por gradiente. A regra busca diminuir um erro local em cada etapa. Essa diminuição não garante uma imagem final melhor. A variante ainda precisa ser avaliada com o modelo completo.
+Aproximar a restauração da observação pode recuperar informação útil, mas uma aproximação excessiva também pode trazer ruído de volta. Exigir a igualdade exata $AS=X$ obriga a estimativa a reproduzir também o ruído medido. Com $A=I$, isso equivale a devolver a própria imagem ruidosa.
+
+\subsection{Tamanho do passo no DPS: Armijo e Polyak}
+\label{sec:passo}
+O passo $\zeta'$ da Equação~\eqref{eq:dps} é fixo e precisa ser calibrado para cada tarefa. O artigo original usou diferentes valores para cada tarefa. Visando adquirir melhores resultados, esse trabalho se inspirou em ideias de otimização para propor dois métodos de escolha do tamanho do $\zeta'$.
+
+A primeira é uma variante experimental que usa a regra de Armijo para escolher a intensidade da correção. A regra busca diminuir um erro local em cada etapa, mas essa diminuição não garante uma imagem final melhor. A variante ainda precisa ser avaliada com o modelo completo.
 
 Na variante, calculamos $g_t=\nabla_{S_t}d_t(S_t)$ e testamos passos positivos $a$ até satisfazer
 \begin{equation}
 d_t(S_t-a g_t)\leq d_t(S_t)-c_1a\|g_t\|^2,
 \end{equation}
 em que $c_1$ é uma constante pequena. Se a condição falha, reduzimos o passo e testamos novamente. Cada teste exige outra avaliação da rede. A garantia de diminuição vale para esse teste local; a proposta estocástica da próxima etapa é diferente, de modo que a condição não assegura melhora da trajetória inteira.
+
+A segunda regra é o passo de Polyak \cite{polyak69,polyak}, proposto para o método do subgradiente, que não exige avaliações extras da rede. Para minimizar uma função $f$ cujo valor ótimo $f^\star$ é conhecido, ele escolhe o passo que levaria $f$ exatamente a $f^\star$ se a função fosse linear em torno do ponto atual: como $f(S-a\,g)\approx f(S)-a\|g\|^2$, basta tomar $a=(f(S)-f^\star)/\|g\|^2$ \cite[Sec.~4.1]{boydsub}. Quando $f^\star$ não é conhecido, usa-se uma estimativa, como o menor valor já obtido menos uma folga que tende a zero \cite[Sec.~4.2]{boydsub}; Hazan e Kakade \cite{hazan} revisitam o passo e analisam também esse caso. Orabona e D'Orazio \cite{orabona} mostram que esse passo equivale à descida de gradiente sobre $\frac{1}{2}(f-f^\star)^2$ com passo igual ao inverso da curvatura local, e que ele perde as garantias quando o alvo está abaixo do valor realmente atingível.
+
+No DPS, a função é o resíduo $d_t$ da Equação~\eqref{eq:dps-residuo}, e seu valor na solução não é zero: pelo princípio da discrepância (Seção~\ref{sec:consistencia}), uma estimativa compatível com a observação deixa um resíduo da ordem de $\delta$. Tomamos, então, $\delta$ como alvo, uma estimativa do valor atingível no papel de $f^\star$:
+\begin{equation}
+a_t=\min\!\left\{\frac{\max(d_t-\delta,\,0)}{\|g_t\|^2},\ a_{\max}\right\},
+\label{eq:polyak}
+\end{equation}
+que substitui o $\zeta'$ fixo da Equação~\eqref{eq:dps}. O passo é zero quando o resíduo já atingiu o nível do ruído, o que evita ajustar o próprio ruído, efeito discutido na Seção~\ref{sec:consistencia}. O teto $a_{\max}$, como na variante SPS$_{\max}$ \cite{loizou}, é necessário porque a aproximação linear falha no início da trajetória (Figura~\ref{fig:polyak}). Pela Equação~\eqref{eq:pred}, uma pequena mudança em $S_t$ é amplificada em $\widetilde S_0$ pelo fator $1/\sqrt{\bar\alpha_t}$, que vale cerca de 157 em $t=999$ e 3,6 em $t=500$ (Figura~\ref{fig:polyak}a). Além disso, $\|g_t\|$ pode se anular quando $\widetilde S_0$ satura no intervalo da imagem, e o passo bruto explode (Figura~\ref{fig:polyak}b e d). Usamos $a_{\max}=2\zeta^\star$, exceto no desfoque de movimento (Seção~\ref{sec:config}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figuras_artigo/polyak_trajetorias.pdf}
+\caption{Passo de Polyak no desfoque gaussiano ao longo da trajetória, com $t$ de 999 a 0 da esquerda para a direita, na primeira imagem de calibração. (a) Fator que amplifica uma mudança de $S_t$ em $\widetilde S_0$. (b) Passo da Equação~\eqref{eq:polyak} antes do teto, na rodada com $a_{\max}=3$; no início, $\|g_t\|=0$ e o passo é infinito. (c) Passo usado. (d) Norma do gradiente. (e) Resíduo relativo ao nível do ruído, com a curva $\delta_t/\delta$ medida em outras imagens de calibração. (f) PSNR da estimativa de Tweedie em cada etapa. Com $a_{\max}=3$ e alvo $\delta$, o resíduo chega a $\delta$, mas o PSNR cai: a imagem colapsa (Figura~\ref{fig:colapso}).}
+\label{fig:polyak}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figuras_artigo/polyak_colapso.pdf}
+\caption{Saídas das rodadas da Figura~\ref{fig:polyak}, com o recorte central de $64\times64$ pixels ampliado na linha de baixo; abaixo de cada saída, PSNR e LPIPS. Com $a_{\max}=3$ e alvo $\delta$, a saída ajusta a observação ($\nu=1{,}01$) com um padrão pontilhado nas frequências que o desfoque elimina. Com o alvo $\delta_t$, o mesmo teto dá uma saída mais suave.}
+\label{fig:colapso}
+\end{figure*}
+
+Também testamos um alvo que depende da etapa. O resíduo que a própria imagem limpa teria na etapa $t$ não é $\delta$: pela Equação~\eqref{eq:obs}, $\|X-A\widetilde S_0\|^2\approx m\sigma_N^2+\|A(\widetilde S_0-S)\|^2$, e o segundo termo, o erro da estimativa de Tweedie visto por $A$, é grande no início e desaparece no fim. A mesma decomposição aparece no $\Pi$GDM \cite{pigdm}, que acrescenta à variância da verossimilhança um termo que depende de $t$. Definimos $\delta_t=\kappa_t\,\delta$, em que $\kappa_t$ é a razão $\|X-A\widetilde S_0(S_t)\|/\delta$ medida em imagens de calibração, com $S_t$ gerado pela Equação~\eqref{eq:forward} a partir da imagem limpa. Esse $S_t$ é uma amostra de $p(S_t\mid X)$, de modo que $\delta_t$ é o resíduo esperado de um amostrador correto em cada etapa. No desfoque gaussiano, $\kappa_t$ vale 8,8 em $t=999$, 2,2 em $t=500$ e 1,0 em $t=0$.
+
+Até onde pudemos verificar, o passo de Polyak com o nível de ruído como alvo ainda não havia sido usado para escolher o passo do guiamento no DPS. Os ingredientes são conhecidos (o passo de Polyak, o princípio da discrepância e o próprio DPS), e a contribuição está na combinação e na análise de quando ela funciona. Trabalhos próximos escolhem o passo de outras formas: o próprio DPS o normaliza pelo resíduo, e o DSG \cite{dsg} o limita para manter o estado na região típica da etapa $t$.
+
+Em um piloto com 10 imagens de calibração do ImageNet, o passo de Polyak com $a_{\max}=2\zeta^\star$ superou o passo fixo $\zeta^\star$ em PSNR no desfoque gaussiano ($+0{,}55$~dB, com LPIPS \cite{lpips} melhor em 8 das 10 imagens) e no desfoque de movimento ($+1{,}67$~dB). Um teto maior, $a_{\max}=3$, foi ainda melhor no desfoque de movimento. No desfoque gaussiano, porém, ele levou 6 das 10 imagens a um padrão pontilhado de alta frequência (Figura~\ref{fig:colapso}), com PSNR entre 9,5 e 12,8~dB em quatro delas. Na Figura~\ref{fig:polyak}, o passo fica no teto em boa parte da trajetória (c), o resíduo chega a $\delta$ (e) e, ainda assim, o PSNR de $\widetilde S_0$ para de subir perto de $t=600$ e cai até o fim (f). O padrão ajusta a observação porque está nas frequências que o núcleo gaussiano praticamente elimina ($|a(\omega)|<10^{-3}$ em 88\% das frequências), e por isso o resíduo não o detecta. Com o alvo $\delta_t$, o guiamento fica quase desligado até $t\approx500$, o resíduo acompanha $\delta_t$ e o PSNR sobe até o fim (Figura~\ref{fig:polyak}c, e, f). O mesmo teto não colapsou em nenhuma imagem e deu o maior PSNR entre as variantes do DPS (25,46~dB, contra 24,71~dB com $a_{\max}=2\zeta^\star$), mas com saídas mais suaves e LPIPS pior (0,312 contra 0,242). Nesse piloto, os tetos foram escolhidos nas próprias imagens; a Seção~\ref{sec:resultados} mostra o resultado nas imagens de avaliação.
+
+
 \section{Configuração experimental}
-No piloto, utilizamos imagens do Tiny ImageNet \cite{tiny}. As imagens originais têm resolução de $64\times64$ pixels e foram ampliadas para $256\times256$ antes da adição de ruído, para atender à entrada do modelo de difusão pré-treinado.
+\label{sec:config}
+\textbf{Dados.} Usamos imagens de validação do ImageNet \cite{imagenet}, recortadas no quadrado central e redimensionadas para $256\times256$, com valores em $[0,1]$. Há três conjuntos disjuntos: 1.000 imagens para estimar o prior do Wiener, 200 de calibração, para escolher hiperparâmetros, e as imagens de avaliação, tiradas da lista de 1.000 imagens usada pelo DDRM \cite{ddrm}. Nesta versão, avaliamos as 20 primeiras dessa lista. Cada restauração fica salva em disco, e a avaliação pode ser estendida a mais imagens sem refazer as existentes.
 
-O resultado a seguir corresponde a uma imagem colorida, com ruído gaussiano de desvio padrão $25/255$. Todos os métodos receberam a mesma observação. O DDRM utilizou 20 avaliações da rede e o DPS, 500 etapas. Para o Wiener espectral, as estatísticas foram estimadas a partir de imagens de treinamento; a janela do Wiener local foi escolhida em um conjunto de calibração separado.
+\textbf{Tarefas.} Usamos cinco operadores $A$: remoção de ruído ($A=I$), desfoque gaussiano (núcleo de $61\times61$, desvio padrão 3), desfoque de movimento (núcleo de $61\times61$ gerado por uma trajetória aleatória, com intensidade 0,5), inpainting de um quadrado de $128\times128$ em posição sorteada por imagem e inpainting aleatório, com 92\% dos pixels ausentes. Na remoção de ruído, $\sigma_N=25/255$; nas outras tarefas, $\sigma_N=0{,}025$, isto é, 0,05 na escala $[-1,1]$ do modelo. Os desfoques usam borda periódica. Nos inpaintings, os pixels ausentes valem zero e não recebem ruído, e $m$ conta só os pixels medidos. Observações, núcleos e máscaras são gerados uma vez, com sementes fixas, e conferidos por hash.
 
-Medimos PSNR e SSIM por comparação com a referência. Em geral, valores maiores indicam maior semelhança. As métricas foram calculadas sem limitar os valores das imagens restauradas ao intervalo de exibição.
+\textbf{Métodos.} Comparamos o Wiener, o ADMM-TV, o DDRM (20 etapas, $\eta=0{,}85$, $\eta_b=1$) e o DPS com 1.000 etapas, com passo fixo $\zeta^\star$ e com o passo de Polyak (Equação~\eqref{eq:polyak}). No desfoque gaussiano, avaliamos também o alvo $\delta_t$ com $a_{\max}=3$. Na remoção de ruído, $\sqrt{\bar\alpha_{t^\star}}\,X$ já é um estado da Equação~\eqref{eq:forward}, na etapa $t^\star=57$, em que $\sqrt{(1-\bar\alpha_{t^\star})/\bar\alpha_{t^\star}}$ iguala o desvio padrão do ruído na escala do modelo. Daí saem dois métodos sem guiamento: a estimativa de Tweedie $\widetilde S_0$ nessa etapa (uma avaliação da rede) e a amostragem ancestral a partir dela. DDRM e DPS usam o mesmo modelo pré-treinado, a U-Net incondicional de $256\times256$ treinada no ImageNet \cite{guided}, em precisão simples, com uma amostra por imagem e semente fixa por imagem e tarefa.
 
-\subsection{Avaliação em ImageNet}
-O protocolo principal usa as 1.000 imagens de validação da lista adotada no DDRM \cite{ddrm}. As imagens são recortadas no centro e redimensionadas para $256\times256$ em RGB antes da adição do ruído. A primeira rodada usa desvio padrão de $25/255$. Cada observação ruidosa é salva uma vez e reutilizada por todos os métodos. O espectro do Wiener é estimado em outras 1.000 imagens. Usamos 200 imagens adicionais para ajustar a janela do Wiener local.
+\textbf{Hiperparâmetros.} Todos foram escolhidos nas 10 primeiras imagens de calibração, nunca nas de avaliação (Tabela~\ref{tab:hiper}). O $\lambda$ do ADMM-TV e o $\zeta'$ do DPS são os de menor LPIPS médio. O teto do Polyak é $a_{\max}=2\zeta^\star$, exceto no desfoque de movimento, em que $a_{\max}=3$ teve LPIPS menor (Seção~\ref{sec:passo}). A curva $\delta_t$ foi medida em outras 10 imagens de calibração.
 
-A comparação inclui os dois filtros de Wiener, o DDRM com 20 passos e o DPS com 1.000 passos, com e sem Armijo. Fixamos a escala do DPS em $0{,}4$ para todos os níveis de ruído. A variante com Armijo parte desse mesmo valor em cada busca. Para a saída do DPS de escala fixa, medimos também o efeito da projeção final na bola de raio $\sigma\sqrt{n}$, centrada na observação, em que $n$ é o número de valores RGB. Reportamos qualidade, tempo por imagem, avaliações da rede e retropropagações. As diferenças entre variantes são calculadas na mesma imagem ruidosa.
+\begin{table}[htbp]
+\caption{Hiperparâmetros escolhidos na calibração e o $\zeta'$ do artigo do DPS no ImageNet.}
+\label{tab:hiper}\centering
+\begin{tabular}{lcccc}\toprule
+Tarefa & $\lambda^\star$ & $\zeta^\star$ & $\zeta'$ do DPS & $a_{\max}$ \\\midrule
+Remoção de ruído & 0,1 & 2 & -- & 4 \\
+Desfoque gaussiano & 0,003 & 0,3 & 0,4 & 0,6 \\
+Desfoque de movimento & 0,003 & 0,6 & 0,6 & 3 \\
+Inpainting (quadrado) & 0,01 & 3 & 1,0 & 6 \\
+Inpainting (aleatório) & 0,001 & 1,5 & 1,0 & 3 \\\bottomrule
+\end{tabular}\end{table}
 
-Uma avaliação complementar usa 20 imagens de validação e $\sigma=0{,}05$ na escala $[0,1]$. Comparamos DPS com 100 e 1.000 passos e DDRM com 20 passos. O DPS de 1.000 passos segue o cronograma descrito pelos autores \cite{dps} e usa a mesma escala fixa de $0{,}4$ do DPS de 100 passos. Os métodos de difusão compartilham o modelo pré-treinado incondicional em precisão de 32 bits.
+\textbf{Métricas.} Medimos PSNR, SSIM e LPIPS \cite{lpips} (rede AlexNet) em relação à referência, a discrepância normalizada $\nu=\|X-A\widehat S\|^2/(m\sigma_N^2)$, que fica perto de 1 para uma amostra da posterior, o tempo por imagem e o número de avaliações da rede. PSNR e SSIM usam a saída sem limitá-la a $[0,1]$; o LPIPS exige esse intervalo. As comparações entre métodos são pareadas por imagem, com intervalos de confiança de 95\% por reamostragem (bootstrap). Não calculamos o FID: ele compara distribuições, não tem valor por imagem, e com poucas dezenas de imagens sua estimativa é muito instável.
 
-\section{Resultados preliminares}
-A Tabela~\ref{tab:resultado} apresenta a comparação para uma única imagem. Os valores ainda não permitem concluir qual método é superior em geral.
+\textbf{Relação com o protocolo do DPS.} Seguimos a configuração do artigo do DPS no ImageNet \cite{dps} sempre que possível: o mesmo modelo pré-treinado, o mesmo amostrador (1.000 etapas do DDPM, com variância aprendida e $\widetilde S_0$ limitado a $[-1,1]$), o mesmo gradiente da norma do resíduo, sem quadrado, o mesmo nível de ruído e os mesmos tamanhos de núcleo e de máscara. Conferimos esses pontos no código oficial. A Tabela~\ref{tab:protocolo} lista as diferenças. As que afetam a comparação são cinco:
+\begin{enumerate}
+\item \emph{Borda.} O código oficial borra com borda refletida. Com a borda periódica, o desfoque é diagonal na base de Fourier, o que torna exatos o Wiener e a SVD do DDRM. Em troca, nossos números de desfoque não são diretamente comparáveis aos do artigo.
+\item \emph{Núcleo de movimento.} O artigo usa o pacote \texttt{motionblur}; geramos o núcleo com nossa própria trajetória aleatória. É o mesmo tipo de núcleo, mas não o mesmo núcleo, e a dificuldade da tarefa pode mudar.
+\item \emph{Ruído nos pixels ausentes.} No código oficial, o ruído é somado depois da máscara, também nos pixels ausentes. Esses valores não dependem da imagem e não mudam a direção do gradiente, mas aumentam a norma do resíduo, que divide o passo: o passo efetivo do DPS é $\zeta'/\|X-A\widetilde S_0\|$. Quando o resíduo nos pixels medidos chega ao nível do ruído, $\sigma_N\sqrt m$, a norma total é $\sigma_N\sqrt n$, maior por um fator $\sqrt{n/m}$: cerca de 1,15 no quadrado e 3,5 no aleatório. No inpainting, portanto, os $\zeta'$ do artigo e os nossos não estão na mesma escala.
+\item \emph{Escolha de $\zeta'$.} O artigo fixa um $\zeta'$ por tarefa sem dizer como o escolheu. Recalibramos $\zeta'$ nas imagens de calibração; só no desfoque de movimento o valor coincide com o do artigo (Tabela~\ref{tab:hiper}). O passo de Polyak não está no artigo.
+\item \emph{Escala da avaliação.} O artigo avalia 1.000 imagens e reporta principalmente FID e LPIPS. Avaliamos 20, sem FID, e reportamos também PSNR, SSIM, $\nu$ e o custo. Por isso, nossas médias têm incerteza maior, e as diferenças pequenas entre métodos podem não se confirmar em mais imagens.
+\end{enumerate}
+Além disso, não fazemos a super-resolução do artigo, e a remoção de ruído pura, que incluímos, não está nele.
+
+\begin{table}[htbp]
+\caption{Protocolo do artigo do DPS no ImageNet e o deste trabalho.}
+\label{tab:protocolo}\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.1cm}>{\raggedright\arraybackslash}p{2.75cm}>{\raggedright\arraybackslash}p{2.75cm}}\toprule
+Item & DPS \cite{dps} & Este trabalho \\\midrule
+Modelo & U-Net incondicional $256\times256$ \cite{guided} & o mesmo \\
+Amostrador & 1.000 etapas do DDPM & o mesmo \\
+Ruído (escala $[-1,1]$) & $0{,}05$ & $0{,}05$; $0{,}196$ na remoção de ruído \\
+Desfoque gaussiano & $61\times61$, desvio 3, borda refletida & $61\times61$, desvio 3, borda periódica \\
+Desfoque de movimento & $61\times61$, \texttt{motionblur}, intensidade 0,5, borda refletida & $61\times61$, trajetória própria, intensidade 0,5, borda periódica \\
+Inpainting & quadrado $128\times128$; 92\% aleatório & o mesmo \\
+Ruído nos pixels ausentes & sim & não \\
+$\zeta'$ & fixo por tarefa & calibrado; também Polyak \\
+Imagens avaliadas & 1.000 & 20 \\
+Métricas & FID, LPIPS, PSNR, SSIM & PSNR, SSIM, LPIPS, $\nu$, custo \\
+Outras tarefas & super-resolução $\times4$ & remoção de ruído \\\bottomrule
+\end{tabular}\end{table}
+
+\section{Resultados}
+\label{sec:resultados}
+A Tabela~\ref{tab:avaliacao} resume as 20 imagens de avaliação, e a Figura~\ref{fig:comparacao} mostra as saídas na primeira delas. Como médias de 20 imagens são incertas, as comparações a seguir são pareadas por imagem: damos a diferença média, o intervalo de confiança de 95\% entre colchetes e, quando útil, em quantas imagens um método foi melhor que o outro.
+
+\input{figuras_artigo/tabela_avaliacao}
+
+\textbf{Desfoque.} O DDRM teve o maior PSNR e o maior SSIM nos dois desfoques e o menor LPIPS no desfoque de movimento. No gaussiano, os LPIPS do DDRM (0,324), do ADMM-TV (0,326) e do DPS com passo de Polyak (0,326 e 0,317) não se distinguem; por exemplo, o ADMM-TV fica $+0{,}002$ $[-0{,}018;\,0{,}021]$ acima do DDRM. O DPS com passo fixo teve o pior PSNR entre os métodos de difusão e terminou com $\nu$ de 1,42 e 1,28, isto é, sem ajustar a observação. O passo de Polyak aproximou $\nu$ de 1 e melhorou o DPS no desfoque de movimento em $+3{,}23$~dB $[2{,}53;\,4{,}03]$, com LPIPS menor em 18 das 20 imagens. No gaussiano, com $a_{\max}=2\zeta^\star$, o ganho médio foi pequeno, $+0{,}51$~dB $[-1{,}43;\,2{,}81]$, embora positivo em 18 imagens: o passo fixo e o de Polyak tiveram, cada um, uma saída com PSNR abaixo de 11~dB, em imagens diferentes. Com o alvo $\delta_t$, nenhuma saída ficou abaixo de 20~dB, e o ganho sobre o passo fixo foi de $+2{,}47$~dB $[1{,}24;\,4{,}47]$, em 19 imagens. Ainda assim, essa variante ficou $1{,}84$~dB abaixo do DDRM $[-2{,}46;\,-1{,}29]$.
+
+\textbf{Preenchimento.} Nas duas máscaras, o DPS teve o menor LPIPS e, no quadrado, o menor PSNR. No quadrado, ele preenche a região com conteúdo plausível que não coincide com a referência (Figura~\ref{fig:comparacao}). O PSNR penaliza essa diferença, e o Wiener e o ADMM-TV, que preenchem com tons suaves ou uniformes, ficam com PSNR maior e LPIPS pior. Em relação ao DDRM, o DPS com $\zeta^\star$ teve LPIPS menor em $0{,}042$ $[0{,}021;\,0{,}060]$, em 17 imagens, e PSNR menor em $2{,}54$~dB $[1{,}54;\,3{,}63]$. No preenchimento aleatório, o DDRM falhou: PSNR médio de 15,1~dB, metade das saídas abaixo de 15~dB e $\nu=6{,}0$. O artigo do DPS também relata desempenho ruim do DDRM nessa tarefa \cite{dps}. O Wiener teve PSNR próximo ao do DPS, $+0{,}48$~dB $[-0{,}24;\,1{,}07]$, mas LPIPS muito pior (0,429 contra 0,162). Nessas tarefas, o passo de Polyak não ajudou. No quadrado, suas diferenças de PSNR e LPIPS para o passo fixo não são significativas; no aleatório, ele perdeu $0{,}66$~dB $[-0{,}85;\,-0{,}47]$, com LPIPS praticamente igual. Com passo fixo, o DPS termina os preenchimentos com $\nu<1$ (0,67 e 0,52), isto é, ajusta parte do ruído. O Polyak leva $\nu$ a 1, como pretendido, mas isso não melhorou as métricas.
+
+\textbf{Remoção de ruído.} Os dois métodos sem guiamento, que partem da etapa $t^\star$, ficaram nos extremos do compromisso entre distorção e percepção \cite{blau}. A estimativa de Tweedie, com uma única avaliação da rede, teve o maior PSNR e o maior SSIM, $+1{,}76$~dB acima do DDRM $[1{,}66;\,1{,}85]$, nas 20 imagens: ela aproxima a média da posterior, que minimiza o erro quadrático. A amostragem a partir de $t^\star$ teve o menor LPIPS (0,056) e PSNR $1{,}04$~dB abaixo do DDRM. A diferença de 2,80~dB entre as duas é próxima dos 3,01~dB ($10\log_{10}2$) esperados entre uma amostra exata da posterior e a média, cujo erro quadrático é a metade. O DPS ficou entre as duas, com LPIPS menor que o do DDRM em 19 imagens e PSNR menor em $0{,}44$~dB $[0{,}12;\,0{,}88]$, ao custo de 1.000 avaliações e retropropagações da rede, contra 58 avaliações da amostragem. O passo de Polyak piorou o DPS em $1{,}36$~dB $[0{,}82;\,1{,}92]$. O Wiener e o ADMM-TV ficaram de 2,5 a 3,4~dB abaixo do DPS.
+
+\textbf{Custo.} O Wiener leva milissegundos na CPU, exceto nos preenchimentos (de 3 a 14~s, pelo gradiente conjugado), e o ADMM-TV leva de 3 a 33~s. O DDRM usa 20 avaliações da rede, cerca de 2,7~s por imagem na GPU; o DPS usa 1.000 avaliações com retropropagação, cerca de 270~s, cem vezes mais, com ou sem o passo de Polyak.
+
+\textbf{Ressalvas.} São 20 imagens, com uma amostra e uma semente por imagem; diferenças cujo intervalo inclui o zero não permitem ordenar os métodos. Os hiperparâmetros foram escolhidos em 10 imagens de calibração pelo menor LPIPS, o que pode favorecer essa métrica. A avaliação está sendo estendida a mais imagens.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figuras_artigo/comparacao.pdf}
+\caption{Saídas de cada método na primeira imagem de avaliação, em cada tarefa, com os hiperparâmetros da Tabela~\ref{tab:hiper}. Abaixo de cada saída, PSNR e LPIPS nessa imagem. Uma imagem só ilustra os métodos: o ADMM-TV preenche o quadrado com uma cor quase uniforme, DDRM e DPS inventam conteúdo, e, no preenchimento aleatório, o DDRM não recupera a cena. Na observação, os pixels ausentes aparecem em preto. As imagens são exibidas limitadas a $[0,1]$.}
+\label{fig:comparacao}
+\end{figure*}
+
+\subsection{Teste anterior: projeção na bola de discrepância}
+Os resultados desta subseção vieram de um teste anterior ao protocolo acima, com uma imagem do Tiny ImageNet \cite{tiny}. As imagens originais possuem resolução de $64\times64$ pixels e foram ampliadas para $256\times256$ antes da adição de ruído, para atender à entrada do modelo de difusão pré-treinado. A imagem é colorida, com ruído gaussiano de desvio padrão $25/255$. Todos os métodos receberam a mesma observação. O DDRM utilizou 20 avaliações da rede e o DPS, 500 etapas. Para o Wiener espectral, as estatísticas foram estimadas a partir de imagens de treinamento; a janela do Wiener local foi escolhida em um conjunto de calibração separado.
+
+
+A Tabela~\ref{tab:resultado} mostra o resultado nessa única imagem.
 \begin{table}[htbp]
 \caption{Resultados preliminares para uma imagem com ruído $25/255$.}
 \label{tab:resultado}\centering
@@ -148,7 +413,7 @@ DPS & 27,49 & 0,740 \\\bottomrule
 
 Nessa imagem, o DDRM apresentou os maiores valores de PSNR e SSIM entre as configurações testadas. Os métodos utilizaram custos computacionais e quantidades de etapas diferentes; além disso, o modelo de difusão e o prior de Wiener foram obtidos a partir de conjuntos de treinamento distintos.
 
-Na Tabela~\ref{tab:consistencia}, comparamos cada restauração da Tabela~\ref{tab:resultado} antes e depois da projeção descrita na Equação~\eqref{eq:bola}. Usamos a mesma observação e a mesma saída de cada método, sem repetir a amostragem. Para os dois métodos, adotamos $c=1$, de modo que o limite é dado pela energia esperada do ruído. A coluna $D$ mostra a energia da diferença entre a restauração e a observação, dividida pela energia esperada do ruído. Assim, a projeção atua quando $D>1$.
+Na Tabela~\ref{tab:consistencia}, comparamos cada restauração da Tabela~\ref{tab:resultado} antes e depois da projeção descrita na Equação~\eqref{eq:bola}. Usamos a mesma observação e a mesma saída de cada método, sem repetir a amostragem. Para os dois métodos, adotamos $c=1$, de modo que o limite é dado pela energia esperada do ruído. A coluna $\nu=\|AS-X\|^2/(m\sigma_N^2)$ mostra a energia da diferença entre a restauração e a observação, dividida pela energia esperada do ruído. Assim, a projeção atua quando $\nu>1$.
 
 \begin{table}[htbp]
 \caption{Efeito da projeção com $c=1$ na imagem piloto.}
@@ -156,7 +421,7 @@ Na Tabela~\ref{tab:consistencia}, comparamos cada restauração da Tabela~\ref{t
 \centering
 \begin{tabular}{lccc}
 \toprule
-Saída & PSNR (dB) & SSIM & $D$ \\
+Saída & PSNR (dB) & SSIM & $\nu$ \\
 \midrule
 DDRM original & 33,69 & 0,942 & 0,99994 \\
 DDRM com projeção & 33,69 & 0,942 & 0,99994 \\
@@ -166,18 +431,41 @@ DPS com projeção & 27,95 & 0,765 & 1,00000 \\
 \end{tabular}
 \end{table}
 
-As saídas originais já incorporam a observação durante a restauração. A comparação mede o efeito de uma correção adicional aplicada à imagem final. O DDRM permaneceu igual porque sua saída já satisfazia o limite. No DPS, a projeção aumentou o PSNR em 0,46~dB nessa imagem. Ao impor igualdade exata, ambos devolvem a observação ruidosa, com PSNR de 20,19~dB. Em um teste separado, a penalidade com $\lambda=0{,}1$ levou o DPS a 28,03~dB. A escolha de $\lambda$ requer calibração em outras imagens.
+As saídas originais já incorporam a observação durante a restauração. A comparação mede o efeito de uma correção adicional aplicada à imagem final. O DDRM permaneceu igual porque sua saída já satisfazia o limite. No DPS, a projeção aumentou o PSNR em 0,46~dB nessa imagem. Ao impor igualdade exata, ambos devolvem a observação ruidosa, com PSNR de 20,19~dB. Em um teste separado, a penalidade com $\beta=0{,}1$ levou o DPS a 28,03~dB. A escolha de $\beta$ requer calibração em outras imagens.
 
 Essas observações são preliminares. A imagem de referência também pode conter ruído ou artefatos próprios; assim, uma saída visualmente agradável nem sempre terá as maiores métricas em relação a ela.
 \section{Conclusão e próximos passos}
-O estudo relaciona estimação estatística, otimização e modelos de difusão por meio da restauração de imagens. O problema quadrático de Wiener oferece uma solução conhecida para estudar algoritmos de otimização. A análise de consistência ilustra que forçar a restauração a reproduzir uma observação ruidosa pode prejudicar o resultado.
+O estudo relaciona estimação estatística, otimização e modelos de difusão por meio da restauração de imagens. Nas 20 imagens avaliadas, nenhum método foi o melhor em todas as tarefas e métricas. O DDRM teve o maior PSNR nos desfoques, com custo baixo, mas falhou no preenchimento aleatório. O DPS deu as saídas de menor LPIPS nos preenchimentos, a um custo cem vezes maior. Na remoção de ruído, usar o modelo de difusão diretamente, pela estimativa de Tweedie ou pela amostragem a partir da etapa correspondente ao ruído, superou DDRM e DPS em PSNR ou em LPIPS, com 1 a 58 avaliações da rede.
 
-Pretendemos avaliar mais imagens, níveis de ruído e sementes, escolhendo os parâmetros no conjunto de calibração. Também pretendemos executar a variante de Armijo no DPS e comparar seu custo e seus resultados com o passo fixo. Após consolidar os experimentos em imagens, a intenção é investigar a transferência para áudio musical com um modelo de difusão apropriado.
+Do lado da otimização, o passo de Polyak com o nível do ruído como alvo corrigiu a falta de ajuste do DPS nos desfoques. Para isso, exigiu um teto e, no desfoque gaussiano, um alvo que dependa da etapa, sem o qual algumas saídas se degradam. Nos preenchimentos e na remoção de ruído, ele não melhorou o passo fixo. A análise de consistência mostra o limite oposto: forçar a restauração a reproduzir a observação traz o ruído de volta.
+
+Pretendemos concluir a avaliação em mais imagens e sementes, escolher o teto do Polyak de forma automática e executar a variante de Armijo no DPS, comparando custo e resultados com o passo fixo. Após consolidar os experimentos em imagens, a intenção é investigar a transferência para áudio musical com um modelo de difusão apropriado.
 \begin{thebibliography}{00}
 \bibitem{wiener} N. Wiener, \emph{Extrapolation, Interpolation, and Smoothing of Stationary Time Series}. MIT Press, 1949.
 \bibitem{ddpm} J. Ho, A. Jain e P. Abbeel, ``Denoising diffusion probabilistic models,'' em \emph{Advances in Neural Information Processing Systems}, 2020.
 \bibitem{ddrm} B. Kawar, M. Elad, S. Ermon e J. Song, ``Denoising diffusion restoration models,'' em \emph{Advances in Neural Information Processing Systems}, 2022.
 \bibitem{dps} H. Chung, J. Kim, M. T. McCann, M. L. Klasky e J. C. Ye, ``Diffusion posterior sampling for general noisy inverse problems,'' em \emph{International Conference on Learning Representations}, 2023.
+\bibitem{imagenet} O. Russakovsky \emph{et al.}, ``ImageNet large scale visual recognition challenge,'' \emph{International Journal of Computer Vision}, vol. 115, n. 3, pp. 211--252, 2015.
+\bibitem{guided} P. Dhariwal e A. Nichol, ``Diffusion models beat GANs on image synthesis,'' em \emph{Advances in Neural Information Processing Systems}, 2021.
 \bibitem{tiny} Stanford CS231n, ``Tiny ImageNet visual recognition challenge dataset.'' Disponível em: \url{https://cs231n.stanford.edu/tiny-imagenet-200.zip}.
+\bibitem{rof} L. I. Rudin, S. Osher e E. Fatemi, ``Nonlinear total variation based noise removal algorithms,'' \emph{Physica D}, vol. 60, pp. 259--268, 1992.
+\bibitem{admm} S. Boyd, N. Parikh, E. Chu, B. Peleato e J. Eckstein, ``Distributed optimization and statistical learning via the alternating direction method of multipliers,'' \emph{Foundations and Trends in Machine Learning}, vol. 3, n. 1, pp. 1--122, 2011.
+\bibitem{glowinski} R. Glowinski e A. Marroco, ``Sur l'approximation, par éléments finis d'ordre un, et la résolution, par pénalisation-dualité, d'une classe de problèmes de Dirichlet non linéaires,'' \emph{Revue Française d'Automatique, Informatique, Recherche Opérationnelle. Analyse Numérique}, vol. 9, n. R2, pp. 41--76, 1975.
+\bibitem{gabay} D. Gabay e B. Mercier, ``A dual algorithm for the solution of nonlinear variational problems via finite element approximation,'' \emph{Computers \& Mathematics with Applications}, vol. 2, n. 1, pp. 17--40, 1976.
+\bibitem{wahlberg} B. Wahlberg, S. Boyd, M. Annergren e Y. Wang, ``An ADMM algorithm for a class of total variation regularized estimation problems,'' em \emph{16th IFAC Symposium on System Identification}, 2012.
+\bibitem{goldstein} T. Goldstein e S. Osher, ``The split Bregman method for L1-regularized problems,'' \emph{SIAM Journal on Imaging Sciences}, vol. 2, n. 2, pp. 323--343, 2009.
+\bibitem{salsa} M. V. Afonso, J. M. Bioucas-Dias e M. A. T. Figueiredo, ``Fast image recovery using variable splitting and constrained optimization,'' \emph{IEEE Transactions on Image Processing}, vol. 19, n. 9, pp. 2345--2356, 2010.
+\bibitem{tweedie} B. Efron, ``Tweedie's formula and selection bias,'' \emph{Journal of the American Statistical Association}, vol. 106, n. 496, pp. 1602--1614, 2011.
+\bibitem{pigdm} J. Song, A. Vahdat, M. Mardani e J. Kautz, ``Pseudoinverse-guided diffusion models for inverse problems,'' em \emph{International Conference on Learning Representations}, 2023.
+\bibitem{morozov} V. A. Morozov, ``On the solution of functional equations by the method of regularization,'' \emph{Soviet Mathematics Doklady}, vol. 7, pp. 414--417, 1966.
+\bibitem{polyak69} B. T. Polyak, ``Minimization of nonsmooth functionals,'' \emph{USSR Computational Mathematics and Mathematical Physics}, vol. 9, n. 3, pp. 14--29, 1969.
+\bibitem{polyak} B. T. Polyak, \emph{Introduction to Optimization}. Optimization Software, 1987.
+\bibitem{boydsub} S. Boyd, ``Subgradient methods,'' notas do curso EE364b, Stanford University, 2014 (com a colaboração de J. Park). Disponível em: \url{https://web.stanford.edu/class/ee364b/lectures/subgrad_method_notes.pdf}.
+\bibitem{hazan} E. Hazan e S. Kakade, ``Revisiting the Polyak step size,'' arXiv:1905.00313, 2019.
+\bibitem{orabona} F. Orabona e R. D'Orazio, ``New perspectives on the Polyak stepsize: surrogate functions and negative results,'' arXiv:2505.20219, 2025.
+\bibitem{loizou} N. Loizou, S. Vaswani, I. Laradji e S. Lacoste-Julien, ``Stochastic Polyak step-size for SGD: an adaptive learning rate for fast convergence,'' em \emph{International Conference on Artificial Intelligence and Statistics}, 2021.
+\bibitem{dsg} L. Yang \emph{et al.}, ``Guidance with spherical Gaussian constraint for conditional diffusion,'' em \emph{International Conference on Machine Learning}, 2024.
+\bibitem{blau} Y. Blau e T. Michaeli, ``The perception-distortion tradeoff,'' em \emph{IEEE Conference on Computer Vision and Pattern Recognition}, pp. 6228--6237, 2018.
+\bibitem{lpips} R. Zhang, P. Isola, A. A. Efros, E. Shechtman e O. Wang, ``The unreasonable effectiveness of deep features as a perceptual metric,'' em \emph{IEEE Conference on Computer Vision and Pattern Recognition}, 2018.
 \end{thebibliography}
 \end{document}
